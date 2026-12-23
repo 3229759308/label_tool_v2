@@ -1,0 +1,59 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "armor-labeler"
+version = "2.0.0"
+description = "High-cohesion, low-coupling cross-platform 4-corner & bbox armor annotation studio with pluggable Lite/Full tiers."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "PySide6-Essentials>=6.7,<6.9",
+    "numpy>=1.26,<2.3",
+    "opencv-python-headless>=4.10,<5",
+    "platformdirs>=4.2,<5",
+]
+
+[project.optional-dependencies]
+full = [
+    "openvino==2025.2.0",
+    "onnxruntime>=1.20,<1.23",
+    "onnx>=1.17,<1.19",
+]
+full-win-dml = [
+    "openvino==2025.2.0",
+    "onnxruntime-directml>=1.20,<1.23",
+    "onnx>=1.17,<1.19",
+]
+build = [
+    "pyinstaller>=6.11,<7",
+]
+dev = [
+    "pytest>=8.3",
+    "ruff>=0.11",
+    "onnx>=1.17,<1.19",
+]
+
+[project.scripts]
+armor-labeler = "armor_labeler.main:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "lf"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "UP", "B"]
+ignore = ["E501"]

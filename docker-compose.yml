@@ -1,0 +1,43 @@
+services:
+  armor-labeler:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      network: host
+      args:
+        USER_UID: ${USER_UID:-1000}
+        USER_GID: ${USER_GID:-1000}
+        HTTP_PROXY: ${HTTP_PROXY:-}
+        HTTPS_PROXY: ${HTTPS_PROXY:-}
+        NO_PROXY: ${NO_PROXY:-localhost,127.0.0.1}
+    image: label-tool-v2:latest
+    container_name: label-tool-v2
+    init: true
+    stdin_open: true
+    tty: true
+    network_mode: host
+    environment:
+      DISPLAY: ${DISPLAY:-}
+      QT_QPA_PLATFORM: ${QT_QPA_PLATFORM:-}
+      HTTP_PROXY: ${HTTP_PROXY:-}
+      HTTPS_PROXY: ${HTTPS_PROXY:-}
+      NO_PROXY: ${NO_PROXY:-localhost,127.0.0.1}
+      http_proxy: ${http_proxy:-}
+      https_proxy: ${https_proxy:-}
+      no_proxy: ${no_proxy:-localhost,127.0.0.1}
+    volumes:
+      - type: bind
+        source: .
+        target: /workspace
+      - type: bind
+        source: /tmp/.X11-unix
+        target: /tmp/.X11-unix
+        read_only: true
+      - type: bind
+        source: ${ARMOR_RAW_DATA_DIR:-/home/xyh/code/data}
+        target: /data/raw_data
+        read_only: false
+      - type: bind
+        source: ${ARMOR_LEGACY_MODELS_DIR:-../model train/runs/pose_color/exports}
+        target: /data/legacy_models
+        read_only: true

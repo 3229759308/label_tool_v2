@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Armor Labeler v2
+Comment=Cross-platform 4-corner & bbox armor annotation studio
+Exec=armor-labeler
+Icon=armor-labeler
+Categories=Graphics;Development;Science;
+Terminal=false

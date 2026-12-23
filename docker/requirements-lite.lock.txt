@@ -1,0 +1,5 @@
+# Lite tier dependencies (manual annotation only: zero inference runtime)
+PySide6-Essentials==6.8.2.1
+numpy==1.26.4
+opencv-python-headless==4.11.0.86
+platformdirs==4.3.6

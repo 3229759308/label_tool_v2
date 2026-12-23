@@ -1,0 +1,19 @@
+{
+  "preset_id": "armor_shenzhen_0526",
+  "name": "角点 · Shenzhen 0526 (10类)",
+  "shape_type": "corners",
+  "color_names": ["蓝", "红", "暗", "混色"],
+  "class_names": [
+    "哨兵",
+    "英雄",
+    "工程",
+    "3 号步兵",
+    "4 号步兵",
+    "5 号步兵",
+    "前哨站",
+    "基地小装甲",
+    "基地大装甲",
+    "未知"
+  ],
+  "point_names": ["LT", "LB", "RB", "RT"]
+}

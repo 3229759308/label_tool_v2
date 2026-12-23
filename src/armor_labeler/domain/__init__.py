@@ -32,10 +32,10 @@ from .ports import (
 from .presets import BUILTIN_PRESETS, PresetRegistry, PresetSpec, ShapeType
 
 __all__ = [
+    "BUILTIN_PRESETS",
     "Annotation",
     "AnnotationRepository",
     "AnnotationSource",
-    "BUILTIN_PRESETS",
     "BoxDrawMode",
     "CancelToken",
     "ExportFormat",

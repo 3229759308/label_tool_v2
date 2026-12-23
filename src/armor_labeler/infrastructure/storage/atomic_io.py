@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import tempfile
@@ -35,17 +36,15 @@ def atomic_write_text(
         last_err: OSError | None = None
         for attempt in range(max(1, retries)):
             try:
-                os.replace(tmp_path, target)
+                tmp_path.replace(target)
                 return
             except PermissionError as exc:
-                # Windows file scanners/indexers can briefly hold a handle during os.replace
+                # Windows file scanners/indexers can briefly hold a handle during replace
                 last_err = exc
                 time.sleep(0.02 * (2**attempt))
         if last_err is not None:
             raise last_err
     finally:
         if tmp_path.exists():
-            try:
+            with contextlib.suppress(OSError):
                 tmp_path.unlink()
-            except OSError:
-                pass

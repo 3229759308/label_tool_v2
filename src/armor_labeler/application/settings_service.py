@@ -59,11 +59,8 @@ class AppSettings:
         if not isinstance(inf_raw, dict):
             inf_raw = {}
         # Migrate legacy flat v1 fields seamlessly if present
-        inf_kwargs: dict[str, Any] = {}
         valid_inf = set(InferenceSettings.__dataclass_fields__)
-        for k, v in inf_raw.items():
-            if k in valid_inf:
-                inf_kwargs[k] = v
+        inf_kwargs: dict[str, Any] = {k: v for k, v in inf_raw.items() if k in valid_inf}
         for legacy_k in (
             "model_path",
             "confidence",

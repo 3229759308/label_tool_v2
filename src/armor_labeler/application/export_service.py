@@ -6,7 +6,7 @@ import json
 import os
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -74,7 +74,10 @@ class ExportService:
                 empty_pid = doc.empty_preset_id or "armor_v2"
                 preset_docs[empty_pid].append((doc, []))
 
-        stamp = options.export_name or f"armor_export_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+        stamp = (
+            options.export_name
+            or f"armor_export_{datetime.now(tz=UTC).astimezone().strftime('%Y%m%d_%H%M%S')}"
+        )
         export_root = options.output_parent.expanduser().resolve() / stamp
         if export_root.exists():
             raise FileExistsError(f"Export directory already exists: {export_root}")

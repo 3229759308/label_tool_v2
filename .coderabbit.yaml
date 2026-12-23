@@ -1,0 +1,69 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+
+language: "zh-CN"
+early_access: false
+
+reviews:
+  profile: "chill"
+  request_changes_workflow: false
+  high_level_summary: true
+  poem: false
+  review_status: true
+  collapse_walkthrough: false
+  path_filters:
+    - "!dist/**"
+    - "!build/**"
+    - "!release/**"
+    - "!**/*.svg"
+  path_instructions:
+    - path: "src/armor_labeler/domain/**"
+      instructions: |
+        领域层必须保持纯 Python + NumPy，禁止导入 PySide6、cv2、openvino、onnxruntime、onnx 以及 application/infrastructure/ui 层模块。
+        重点审查几何计算边界条件（越界点、退化矩形、NaN/Inf）、不可变模型一致性与校验规则。
+    - path: "src/armor_labeler/application/**"
+      instructions: |
+        应用服务层禁止导入 PySide6、ui、infrastructure、cv2、openvino 或 onnxruntime。
+        重点审查 Command 的 execute/undo/merge 对称性、损坏标签 fail-fast 防误覆盖保护、原子写入及零拷贝导出 manifest 一致性。
+    - path: "src/armor_labeler/infrastructure/**"
+      instructions: |
+        重点审查 Windows/Linux 跨平台路径与中文 Unicode 文件名兼容性（避免直接用 cv2.imread 读取非 ASCII 路径）、
+        原子落盘与 .bak 备份、v1/v2 JSON 兼容，以及 Lite/Full 依赖隔离（禁止在推理插件之外顶层硬导入 openvino/onnxruntime）。
+    - path: "src/armor_labeler/ui/**"
+      instructions: |
+        UI 层应保持轻量展示职责，不承载领域或导出业务逻辑。
+        重点审查 Lite 模式（inference_panel is None）空安全、Qt 信号槽生命周期、后台推理线程取消与窗口关闭安全，以及 offscreen 兼容性。
+    - path: "tests/**"
+      instructions: |
+        重点审查测试确定性、tmp_path/monkeypatch 隔离、Qt offscreen 安全性，以及 Lite 与 Full（@pytest.mark.full）测试分层是否清晰。
+    - path: "{packaging/**,Dockerfile,docker-compose.yml,.github/workflows/**}"
+      instructions: |
+        重点审查 Debian 12 (glibc 2.36) 与 Windows 10/11 跨平台打包一致性、Lite/Full 依赖隔离、锁定版本同步以及 Shell/PowerShell 脚本安全性。
+  auto_review:
+    enabled: true
+    drafts: false
+    base_branches:
+      - "^main$"
+    ignore_title_keywords:
+      - "WIP"
+      - "DO NOT MERGE"
+      - "DRAFT"
+  tools:
+    ruff:
+      enabled: true
+    actionlint:
+      enabled: true
+    hadolint:
+      enabled: true
+    shellcheck:
+      enabled: true
+    yamllint:
+      enabled: true
+    gitleaks:
+      enabled: true
+    github-checks:
+      enabled: true
+    markdownlint:
+      enabled: false
+
+chat:
+  auto_reply: true

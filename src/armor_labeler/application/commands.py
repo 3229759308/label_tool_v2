@@ -123,7 +123,8 @@ class ReplaceAnnotationCommand(Command):
         )
 
     def merge_with(self, other: Command) -> None:
-        assert isinstance(other, ReplaceAnnotationCommand)
+        if not isinstance(other, ReplaceAnnotationCommand):
+            raise TypeError(f"Cannot merge ReplaceAnnotationCommand with {type(other).__name__}")
         self.after = other.after
 
 

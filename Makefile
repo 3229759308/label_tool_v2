@@ -1,4 +1,4 @@
-.PHONY: build shell test lint format check smoke-full smoke-lite dist-linux-lite dist-linux-full clean
+.PHONY: build shell test lint lint-fix format check smoke-full smoke-lite dist-linux-lite dist-linux-full clean
 
 COMPOSE := docker compose
 RUN := $(COMPOSE) run --rm armor-labeler
@@ -10,7 +10,10 @@ shell:
 	$(RUN) bash
 
 lint:
-	$(RUN) ruff check src tests
+	$(RUN) bash -lc "ruff check src tests && ruff format --check src tests"
+
+lint-fix:
+	$(RUN) bash -lc "ruff check --fix src tests && ruff format src tests"
 
 format:
 	$(RUN) ruff format src tests

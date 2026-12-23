@@ -84,8 +84,8 @@ class ArmorV2ElevenColAdapter:
         for row, pts in zip(rows, pts_orig, strict=True):
             ann = Annotation(
                 preset_id=preset.preset_id,
-                color_id=int(round(float(row[9]))),
-                class_id=int(round(float(row[8]))),
+                color_id=round(float(row[9])),
+                class_id=round(float(row[8])),
                 points=tuple((float(x), float(y)) for x, y in pts),
                 confidence=min(max(float(row[10]), 0.0), 1.0),
                 source=AnnotationSource.MODEL,

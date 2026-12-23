@@ -141,7 +141,7 @@ class WorkspaceService:
         return [e for e in self.entries if e.status == ReviewStatus.UNSAVED]
 
     def summary_counts(self) -> dict[ReviewStatus, int]:
-        counts = {s: 0 for s in ReviewStatus}
+        counts = dict.fromkeys(ReviewStatus, 0)
         for entry in self.entries:
             counts[entry.status] += 1
         return counts

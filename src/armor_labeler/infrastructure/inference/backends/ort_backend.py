@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
+
+logger = logging.getLogger(__name__)
 
 
 class OnnxRuntimeBackend:
@@ -50,7 +53,7 @@ class OnnxRuntimeBackend:
                 try:
                     preload()
                 except Exception:
-                    pass
+                    logger.debug("Optional onnxruntime.preload_dlls() failed", exc_info=True)
 
         fallback_note = ""
         try:

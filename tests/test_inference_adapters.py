@@ -5,13 +5,14 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
-import onnx
 import pytest
-from onnx import TensorProto, helper
 
 from armor_labeler.application import InferenceSettings
 from armor_labeler.domain import PresetRegistry
 from armor_labeler.infrastructure.inference import InferencePlugin
+
+onnx = pytest.importorskip("onnx")
+pytestmark = pytest.mark.full
 
 
 def _make_constant_output_onnx(
@@ -22,38 +23,42 @@ def _make_constant_output_onnx(
 ) -> Path:
     """Create a tiny valid ONNX graph taking images [1,3,H,W] and emitting a constant tensor."""
     in_h, in_w = input_hw
-    inp = helper.make_tensor_value_info("images", TensorProto.FLOAT, [1, 3, in_h, in_w])
-    out = helper.make_tensor_value_info("output", TensorProto.FLOAT, list(output_array.shape))
+    inp = onnx.helper.make_tensor_value_info("images", onnx.TensorProto.FLOAT, [1, 3, in_h, in_w])
+    out = onnx.helper.make_tensor_value_info(
+        "output", onnx.TensorProto.FLOAT, list(output_array.shape)
+    )
 
-    const_node = helper.make_node(
+    const_node = onnx.helper.make_node(
         "Constant",
         inputs=[],
         outputs=["const_out"],
-        value=helper.make_tensor(
+        value=onnx.helper.make_tensor(
             "const_val",
-            TensorProto.FLOAT,
+            onnx.TensorProto.FLOAT,
             list(output_array.shape),
             output_array.astype(np.float32).ravel().tolist(),
         ),
     )
     # Keep images connected via zero-scaled ReduceSum so OpenVINO/ORT preserve input cleanly
-    reduce_node = helper.make_node("ReduceSum", inputs=["images"], outputs=["sum_in"], keepdims=0)
-    zero_const = helper.make_node(
+    reduce_node = onnx.helper.make_node(
+        "ReduceSum", inputs=["images"], outputs=["sum_in"], keepdims=0
+    )
+    zero_const = onnx.helper.make_node(
         "Constant",
         inputs=[],
         outputs=["zero_f"],
-        value=helper.make_tensor("zero_val", TensorProto.FLOAT, [], [0.0]),
+        value=onnx.helper.make_tensor("zero_val", onnx.TensorProto.FLOAT, [], [0.0]),
     )
-    mul_node = helper.make_node("Mul", inputs=["sum_in", "zero_f"], outputs=["zero_term"])
-    add_node = helper.make_node("Add", inputs=["const_out", "zero_term"], outputs=["output"])
+    mul_node = onnx.helper.make_node("Mul", inputs=["sum_in", "zero_f"], outputs=["zero_term"])
+    add_node = onnx.helper.make_node("Add", inputs=["const_out", "zero_term"], outputs=["output"])
 
-    graph = helper.make_graph(
+    graph = onnx.helper.make_graph(
         [const_node, reduce_node, zero_const, mul_node, add_node],
         "synthetic_detector",
         [inp],
         [out],
     )
-    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)])
+    model = onnx.helper.make_model(graph, opset_imports=[onnx.helper.make_opsetid("", 17)])
     if props:
         onnx.helper.set_model_props(model, props)
     onnx.checker.check_model(model)

@@ -72,9 +72,7 @@ class _ImageFilterProxy(QSortFilterProxyModel):
             return False
         if self.status_filter is not None and entry.status != self.status_filter:
             return False
-        if self.search_text and self.search_text not in entry.relative_path.as_posix().lower():
-            return False
-        return True
+        return not self.search_text or self.search_text in entry.relative_path.as_posix().lower()
 
 
 class FileListPanel(QWidget):

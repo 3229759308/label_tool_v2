@@ -12,6 +12,7 @@ import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
+from armor_labeler.capabilities import detect_capabilities
 from armor_labeler.domain import BoxDrawMode
 from armor_labeler.main import build_parser, create_main_window
 from armor_labeler.ui.dialogs import ConfigDialog
@@ -35,7 +36,7 @@ def _make_sample_dir(tmp_path: Path) -> Path:
     return img_dir
 
 
-def test_lite_and_full_tiers_mount_ui_correctly(qapp, tmp_path: Path, monkeypatch):
+def test_lite_tier_mounts_without_inference_panel(qapp, tmp_path: Path, monkeypatch):
     del qapp
     cfg_path = tmp_path / "settings.json"
     parser = build_parser()
@@ -50,8 +51,18 @@ def test_lite_and_full_tiers_mount_ui_correctly(qapp, tmp_path: Path, monkeypatc
     assert lite_win.inspector_panel.show_names_cb.isChecked()
     lite_win.close()
 
-    # Full mode: inference_panel MUST be mounted with preprocess & output_space controls
+
+@pytest.mark.full
+def test_full_tier_mounts_inference_panel(qapp, tmp_path: Path, monkeypatch):
+    del qapp
     monkeypatch.delenv("ARMOR_LABELER_FORCE_LITE", raising=False)
+    if not detect_capabilities().inference_available:
+        pytest.skip("Optional Full-tier inference dependencies are not installed")
+
+    cfg_path = tmp_path / "settings.json"
+    parser = build_parser()
+
+    # Full mode: inference_panel MUST be mounted with preprocess & output_space controls
     full_win = create_main_window(parser.parse_args(["--config", str(cfg_path)]))
     assert full_win.inference_panel is not None
     assert full_win.inference_panel.preprocess_combo.count() == 2

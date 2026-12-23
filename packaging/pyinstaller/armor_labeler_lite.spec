@@ -7,7 +7,7 @@ ROOT = Path(SPECPATH).resolve().parents[1]
 SRC = ROOT / "src"
 
 a = Analysis(
-    [str(SRC / "armor_labeler" / "main.py")],
+    [str(ROOT / "packaging" / "pyinstaller" / "entrypoint.py")],
     pathex=[str(SRC)],
     binaries=[],
     datas=[(str(ROOT / "configs"), "configs")],

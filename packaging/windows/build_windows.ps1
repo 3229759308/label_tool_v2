@@ -44,7 +44,8 @@ if ($Iscc) {
     & $Iscc.Source "/DTier=$Tier" "/DSourceDir=$BundleDir" "/DOutDir=$OutDir" (Join-Path $PSScriptRoot "installer.iss")
 }
 
-Get-FileHash -Algorithm SHA256 (Join-Path $OutDir "*") |
+$HashTargets = Get-ChildItem -Path $OutDir -File | Where-Object { $_.Name -ne "SHA256SUMS" }
+$HashTargets | Get-FileHash -Algorithm SHA256 |
     ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } |
     Set-Content -Encoding UTF8 (Join-Path $OutDir "SHA256SUMS")
 

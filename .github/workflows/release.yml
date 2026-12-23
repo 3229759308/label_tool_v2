@@ -24,7 +24,7 @@ jobs:
             && rm -rf /var/lib/apt/lists/*
       - name: Install deps & test
         run: |
-          pip install -r docker/requirements-lite.lock.txt -r docker/requirements-full.lock.txt -r docker/requirements-dev.lock.txt
+          pip install -r docker/requirements-lite.lock.txt -r docker/requirements-full.lock.txt -r docker/requirements-dev.lock.txt "setuptools>=68.0"
           pip install --no-deps --no-build-isolation -e .
           ruff check src tests
           ruff format --check src tests
@@ -36,14 +36,23 @@ jobs:
     needs: test-linux
     runs-on: ubuntu-24.04
     strategy:
+      fail-fast: false
       matrix:
         tier: [lite, full]
     steps:
       - uses: actions/checkout@v4
       - name: Build Debian 12 (glibc 2.36) Docker image
-        run: docker compose build
+        run: |
+          docker build \
+            --build-arg USER_UID="$(id -u)" \
+            --build-arg USER_GID="$(id -g)" \
+            -t armor-labeler-release .
       - name: Build Linux ${{ matrix.tier }} artifacts
-        run: docker compose run --rm armor-labeler bash packaging/linux/build_linux.sh ${{ matrix.tier }}
+        run: |
+          docker run --rm \
+            -v "${{ github.workspace }}:/workspace" \
+            armor-labeler-release \
+            bash packaging/linux/build_linux.sh ${{ matrix.tier }}
       - uses: actions/upload-artifact@v4
         with:
           name: linux-${{ matrix.tier }}
@@ -52,6 +61,7 @@ jobs:
   build-windows:
     runs-on: windows-2022
     strategy:
+      fail-fast: false
       matrix:
         tier: [lite, full]
     steps:
@@ -88,3 +98,34 @@ jobs:
         with:
           name: windows-${{ matrix.tier }}
           path: release/windows-${{ matrix.tier }}/*
+
+  publish-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-linux, build-windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+      - name: Collect release assets & unique checksums
+        run: |
+          mkdir -p release-upload
+          for dir in release-artifacts/*; do
+            name="$(basename "$dir")"
+            for f in "$dir"/*; do
+              base="$(basename "$f")"
+              if [ "$base" = "SHA256SUMS" ]; then
+                cp "$f" "release-upload/SHA256SUMS-${name}.txt"
+              else
+                cp "$f" "release-upload/${base}"
+              fi
+            done
+          done
+          ls -lh release-upload
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release-upload/*

@@ -1,13 +1,24 @@
-.PHONY: build shell test lint lint-fix format check smoke-full smoke-lite dist-linux-lite dist-linux-full clean
+.PHONY: build build-gpu shell shell-gpu run-gpu test lint lint-fix format check smoke-full smoke-lite dist-linux-lite dist-linux-full clean
 
 COMPOSE := docker compose
+COMPOSE_GPU := docker compose -f docker-compose.yml -f docker-compose.gpu.yml
 RUN := $(COMPOSE) run --rm armor-labeler
+RUN_GPU := $(COMPOSE_GPU) run --rm armor-labeler
 
 build:
 	$(COMPOSE) build
 
+build-gpu:
+	$(COMPOSE_GPU) build
+
 shell:
 	$(RUN) bash
+
+shell-gpu:
+	$(RUN_GPU) bash
+
+run-gpu:
+	$(RUN_GPU) armor-labeler
 
 lint:
 	$(RUN) bash -lc "ruff check src tests && ruff format --check src tests"

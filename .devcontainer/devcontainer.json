@@ -1,6 +1,6 @@
 {
-  "name": "Armor Labeler v2 (Debian 12 glibc 2.36 Dev & Packaging)",
-  "dockerComposeFile": "../docker-compose.yml",
+  "name": "Armor Labeler v2 (Debian 12 glibc 2.36 Dev & GPU)",
+  "dockerComposeFile": ["../docker-compose.yml", "../docker-compose.gpu.yml"],
   "service": "armor-labeler",
   "workspaceFolder": "/workspace",
   "remoteUser": "dev",

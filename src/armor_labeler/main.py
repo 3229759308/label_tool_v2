@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import argparse
+import logging
+import os
 import sys
 from pathlib import Path
 
 import cv2
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QLibraryInfo, QTimer
+from PySide6.QtGui import QFont, QFontDatabase
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from .application.autolabel_service import AutoLabelService
 from .application.export_service import ExportService
@@ -17,8 +21,9 @@ from .domain.presets import PresetRegistry
 from .infrastructure.exporters import default_exporters
 from .infrastructure.platform.image_io import read_image_bgr
 from .infrastructure.platform.logging_setup import configure_logging
-from .infrastructure.platform.paths import app_config_path, bundled_configs_dir
+from .infrastructure.platform.paths import APP_NAME, app_config_path, bundled_configs_dir
 from .ui.main_window import MainWindow
+from .ui.theme import DARK_STYLESHEET
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -32,9 +37,24 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--smoke-test",
         action="store_true",
-        help="Initialize MainWindow headlessly and exit 0 (for CI & packaging checks)",
+        help="Initialize MainWindow, run real Qt event loop briefly, and exit 0",
     )
     return parser
+
+
+def _install_exception_handler(log_path: Path | None) -> None:
+    logger = logging.getLogger(APP_NAME)
+    previous = sys.excepthook
+
+    def report(exc_type, exc, tb) -> None:
+        if issubclass(exc_type, KeyboardInterrupt | SystemExit):
+            previous(exc_type, exc, tb)
+            return
+        logger.error("Unhandled application error", exc_info=(exc_type, exc, tb))
+        msg = str(exc) + (f"\n\n日志：{log_path}" if log_path else "")
+        QMessageBox.critical(QApplication.activeWindow(), "程序错误", msg)
+
+    sys.excepthook = report
 
 
 def create_main_window(args: argparse.Namespace) -> MainWindow:
@@ -71,7 +91,11 @@ def create_main_window(args: argparse.Namespace) -> MainWindow:
     if args.model is not None and window.inference_panel is not None:
         resolved = str(args.model.expanduser().resolve())
         window.settings.inference.model_path = resolved
-        window.inference_panel.model_edit.setText(resolved)
+        # Auto-select Shenzhen preset when explicitly passed shenzhen-0526.onnx without custom config
+        if Path(resolved).name.casefold() == "shenzhen-0526.onnx" and args.config is None:
+            window.toolbar_panel.set_preset("armor_shenzhen_0526")
+            window.settings.inference.adapter = "shenzhen_0526"
+        window.inference_panel.sync_from_settings(window.settings.inference)
 
     if args.images is not None:
         window.open_workspace(args.images, args.labels)
@@ -79,19 +103,47 @@ def create_main_window(args: argparse.Namespace) -> MainWindow:
     return window
 
 
+def _configure_qt_runtime() -> None:
+    # Prevent opencv-python wheel from overriding PySide6 platform plugins or fonts
+    qt_plugins = QLibraryInfo.path(QLibraryInfo.LibraryPath.PluginsPath)
+    if qt_plugins:
+        os.environ["QT_QPA_PLATFORM_PLUGIN_PATH"] = str(Path(qt_plugins) / "platforms")
+    if "cv2" in os.environ.get("QT_QPA_FONTDIR", ""):
+        os.environ.pop("QT_QPA_FONTDIR", None)
+
+
 def main(argv: list[str] | None = None) -> int:
     cv2.setNumThreads(1)
-    configure_logging()
+    log_path = configure_logging()
+    _configure_qt_runtime()
     args = build_parser().parse_args(argv)
 
-    app = QApplication.instance() or QApplication(sys.argv)
+    app = QApplication.instance() or QApplication(sys.argv[:1])
+    app.setApplicationName("Armor Labeler v2")
+    app.setOrganizationName("RoboMasterVision")
+    app.setStyle("Fusion")
+    app.setStyleSheet(DARK_STYLESHEET)
+
+    bundled_font = bundled_configs_dir().parent / "fonts" / "NotoSansCJK-Regular.ttc"
+    if bundled_font.is_file():
+        QFontDatabase.addApplicationFont(str(bundled_font))
+        app.setFont(QFont("Noto Sans CJK SC", 10))
+
+    _install_exception_handler(log_path)
+
     window = create_main_window(args)
+    window.show()
 
     if args.smoke_test:
-        window.close()
-        return 0
 
-    window.show()
+        def finish() -> None:
+            sys.stdout.write("ARMOR_LABELER_SMOKE_OK\n")
+            sys.stdout.flush()
+            window.close()
+            app.quit()
+
+        QTimer.singleShot(250, finish)
+
     return int(app.exec())
 
 

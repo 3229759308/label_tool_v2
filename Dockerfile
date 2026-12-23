@@ -11,6 +11,7 @@ ARG TZ=Asia/Shanghai
 ARG USERNAME=dev
 ARG USER_UID=1000
 ARG USER_GID=1000
+ARG ENABLE_CUDA=0
 
 ENV TZ=${TZ} \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -74,14 +75,25 @@ RUN groupadd --gid "${USER_GID}" "${USERNAME}" || true \
 
 WORKDIR /workspace
 
-# Install locked Lite + Full + Build/Dev dependencies for reproducible CI & packaging
+# Install locked Lite + Full (CPU default, or optional local NVIDIA CUDA via ENABLE_CUDA=1) + Build/Dev dependencies
 COPY docker/requirements-lite.lock.txt /tmp/requirements-lite.lock.txt
 COPY docker/requirements-full.lock.txt /tmp/requirements-full.lock.txt
+COPY docker/requirements-cuda.lock.txt /tmp/requirements-cuda.lock.txt
 COPY docker/requirements-dev.lock.txt /tmp/requirements-dev.lock.txt
-RUN pip install --no-cache-dir \
-    -r /tmp/requirements-lite.lock.txt \
-    -r /tmp/requirements-full.lock.txt \
-    -r /tmp/requirements-dev.lock.txt \
+RUN if [ "${ENABLE_CUDA}" = "1" ]; then \
+        pip install --no-cache-dir \
+            -r /tmp/requirements-lite.lock.txt \
+            -r /tmp/requirements-cuda.lock.txt \
+            -r /tmp/requirements-dev.lock.txt \
+        && find /usr/local/lib/python3.11/site-packages/nvidia -type d -name lib 2>/dev/null \
+            > /etc/ld.so.conf.d/nvidia-pip.conf \
+        && ldconfig; \
+    else \
+        pip install --no-cache-dir \
+            -r /tmp/requirements-lite.lock.txt \
+            -r /tmp/requirements-full.lock.txt \
+            -r /tmp/requirements-dev.lock.txt; \
+    fi \
     && rm -f /tmp/requirements-*.lock.txt
 
 # Register editable package entrypoints (`armor-labeler`)

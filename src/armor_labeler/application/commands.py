@@ -1,4 +1,8 @@
-"""Command pattern and UndoStack for clean, memory-efficient undo/redo of document edits."""
+"""Command pattern and UndoStack for clean, memory-efficient undo/redo of document edits.
+
+Every geometry/attribute edit automatically clears `doc.reviewed` (restoring the previous
+`reviewed` state on undo), matching legacy safety semantics so modified images require re-review.
+"""
 
 from __future__ import annotations
 
@@ -30,12 +34,16 @@ class AddAnnotationCommand(Command):
 
     def __init__(self, annotation: Annotation):
         self.annotation = annotation
+        self._prev_reviewed: bool = False
 
     def execute(self, doc: ImageDocument) -> None:
+        self._prev_reviewed = doc.reviewed
         doc.annotations.append(self.annotation)
+        doc.reviewed = False
 
     def undo(self, doc: ImageDocument) -> None:
         doc.annotations = [a for a in doc.annotations if a.id != self.annotation.id]
+        doc.reviewed = self._prev_reviewed
 
 
 class AppendAnnotationsCommand(Command):
@@ -50,7 +58,6 @@ class AppendAnnotationsCommand(Command):
     def execute(self, doc: ImageDocument) -> None:
         self._prev_reviewed = doc.reviewed
         doc.annotations.extend(self.annotations)
-        # Auto-labeled additions must be reviewed manually
         if self.annotations:
             doc.reviewed = False
 
@@ -67,13 +74,19 @@ class DeleteAnnotationCommand(Command):
         self.annotation_id = annotation_id
         self._removed: Annotation | None = None
         self._index: int = -1
+        self._prev_reviewed: bool = False
+        self._prev_empty_preset_id: str | None = None
 
     def execute(self, doc: ImageDocument) -> None:
         for idx, ann in enumerate(doc.annotations):
             if ann.id == self.annotation_id:
                 self._removed = ann
                 self._index = idx
+                self._prev_reviewed = doc.reviewed
+                self._prev_empty_preset_id = doc.empty_preset_id
+                doc.empty_preset_id = ann.preset_id
                 doc.annotations.pop(idx)
+                doc.reviewed = False
                 return
         raise KeyError(f"Annotation '{self.annotation_id}' not found")
 
@@ -81,6 +94,8 @@ class DeleteAnnotationCommand(Command):
         if self._removed is not None:
             pos = min(max(self._index, 0), len(doc.annotations))
             doc.annotations.insert(pos, self._removed)
+            doc.reviewed = self._prev_reviewed
+            doc.empty_preset_id = self._prev_empty_preset_id
 
 
 class ReplaceAnnotationCommand(Command):
@@ -99,11 +114,14 @@ class ReplaceAnnotationCommand(Command):
         self.before = before
         self.after = after
         self.merge_key = merge_key
+        self._prev_reviewed: bool = False
 
     def execute(self, doc: ImageDocument) -> None:
         for idx, ann in enumerate(doc.annotations):
             if ann.id == self.before.id:
+                self._prev_reviewed = doc.reviewed
                 doc.annotations[idx] = self.after
+                doc.reviewed = False
                 return
         raise KeyError(f"Annotation '{self.before.id}' not found")
 
@@ -111,6 +129,7 @@ class ReplaceAnnotationCommand(Command):
         for idx, ann in enumerate(doc.annotations):
             if ann.id == self.after.id:
                 doc.annotations[idx] = self.before
+                doc.reviewed = self._prev_reviewed
                 return
         raise KeyError(f"Annotation '{self.after.id}' not found")
 
@@ -124,7 +143,7 @@ class ReplaceAnnotationCommand(Command):
 
     def merge_with(self, other: Command) -> None:
         if not isinstance(other, ReplaceAnnotationCommand):
-            raise TypeError(f"Cannot merge ReplaceAnnotationCommand with {type(other).__name__}")
+            raise TypeError("Expected ReplaceAnnotationCommand")
         self.after = other.after
 
 

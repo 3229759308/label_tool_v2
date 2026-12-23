@@ -72,7 +72,7 @@ class V8n0726Adapter:
         score_mode = str(config.get("score_mode", "product"))
         if score_mode == "min":
             scores = np.minimum(c_conf, k_conf)
-        elif score_mode == "cls":
+        elif score_mode in ("cls", "class"):
             scores = k_conf
         elif score_mode == "color":
             scores = c_conf

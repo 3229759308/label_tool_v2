@@ -1,7 +1,8 @@
-"""Thin QThread workers delegating all work to AutoLabelService."""
+"""Thin QThread workers delegating all work to AutoLabelService with cooperative CancelToken."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
 from PySide6.QtCore import QThread, Signal
@@ -44,7 +45,7 @@ class SingleInferenceWorker(QThread):
 
 
 class BatchInferenceWorker(QThread):
-    """Runs unsaved-only batch pre-labeling with cooperative CancelToken."""
+    """Runs unsaved-only batch pre-labeling with cooperative CancelToken & manual-edit guard."""
 
     progress = Signal(int, int, object)  # (done, total, AutoLabelItemResult)
     finished_batch = Signal(object)  # AutoLabelBatchSummary
@@ -56,12 +57,14 @@ class BatchInferenceWorker(QThread):
         workspace: WorkspaceService,
         settings: InferenceSettings,
         preset_id: str,
+        should_skip_fn: Callable[[Path], bool] | None = None,
     ):
         super().__init__()
         self.service = service
         self.workspace = workspace
         self.settings = settings
         self.preset_id = preset_id
+        self.should_skip_fn = should_skip_fn
         self.cancel_token = CancelToken()
 
     def request_cancel(self) -> None:
@@ -75,6 +78,7 @@ class BatchInferenceWorker(QThread):
                 preset_id=self.preset_id,
                 cancel_token=self.cancel_token,
                 on_progress=lambda i, total, item: self.progress.emit(i, total, item),
+                should_skip_fn=self.should_skip_fn,
             )
             self.finished_batch.emit(summary)
         except Exception as exc:

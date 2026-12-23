@@ -7,6 +7,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+import pytest
 
 from armor_labeler.domain import Annotation, ImageDocument, PresetRegistry
 from armor_labeler.infrastructure.platform.image_io import read_image_bgr, read_image_size
@@ -28,19 +29,17 @@ def test_unicode_chinese_path_image_io(tmp_path: Path):
     assert read_image_size(img_path) == (160, 120)
 
 
-def test_atomic_backup_and_legacy_v1_json_compatibility(tmp_path: Path):
+def test_atomic_backup_and_nested_legacy_v1_json_compatibility(tmp_path: Path):
     presets = PresetRegistry()
     repo = JsonAnnotationRepository(tmp_path / "labels")
 
-    # Simulate legacy v1 JSON (no preset_id field, schema_version=1)
+    # Exact legacy v1 nested schema: {"schema_version": 1, "image": {"relative_path", "width", "height"}, ...}
     rel = Path("sub/sample.png")
     legacy_file = repo.label_path_for(rel)
     legacy_file.parent.mkdir(parents=True, exist_ok=True)
     legacy_payload = {
         "schema_version": 1,
-        "image": "sub/sample.png",
-        "image_width": 640,
-        "image_height": 480,
+        "image": {"relative_path": "sub/sample.png", "width": 640, "height": 480},
         "reviewed": True,
         "annotations": [
             {
@@ -57,6 +56,7 @@ def test_atomic_backup_and_legacy_v1_json_compatibility(tmp_path: Path):
 
     loaded = repo.load(tmp_path / rel, rel, presets)
     assert loaded.reviewed
+    assert (loaded.width, loaded.height) == (640, 480)
     assert len(loaded.annotations) == 1
     assert loaded.annotations[0].preset_id == "armor_corners"
     assert loaded.annotations[0].class_id == 3
@@ -74,4 +74,26 @@ def test_atomic_backup_and_legacy_v1_json_compatibility(tmp_path: Path):
     bak = legacy_file.with_name(f"{legacy_file.name}.bak")
     assert bak.is_file()
     assert json.loads(bak.read_text(encoding="utf-8"))["schema_version"] == 1
-    assert json.loads(legacy_file.read_text(encoding="utf-8"))["schema_version"] == 2
+    saved_json = json.loads(legacy_file.read_text(encoding="utf-8"))
+    assert saved_json["schema_version"] == 2
+    assert saved_json["image"] == {"relative_path": "sub/sample.png", "width": 640, "height": 480}
+
+
+def test_real_legacy_shenzhen_labels_load_cleanly_if_mounted():
+    img_dir = Path("/data/raw_data/needed label")
+    lbl_dir = Path("/data/raw_data/needed label_shenzhen_labels")
+    if not (img_dir.is_dir() and lbl_dir.is_dir()):
+        pytest.skip("Real legacy dataset & labels not mounted")
+
+    presets = PresetRegistry()
+    repo = JsonAnnotationRepository(lbl_dir, default_legacy_preset_id="armor_shenzhen_0526")
+    sample_jsons = sorted(lbl_dir.glob("*.json"))[:20]
+    assert sample_jsons, "Expected legacy label JSON files"
+    for jf in sample_jsons:
+        img_name = jf.name[: -len(".json")]
+        img_path = img_dir / img_name
+        if not img_path.is_file():
+            continue
+        doc = repo.load(img_path, Path(img_name), presets)
+        assert doc.width > 0
+        assert doc.height > 0

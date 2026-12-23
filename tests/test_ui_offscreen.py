@@ -1,7 +1,8 @@
-"""Offscreen PySide6 GUI regression tests covering Lite & Full tiers, Canvas tools, and autosave."""
+"""Offscreen PySide6 GUI regression tests covering Lite & Full parity, tools, ConfigDialog, and save."""
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -11,9 +12,9 @@ import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
-from armor_labeler.capabilities import detect_capabilities
 from armor_labeler.domain import BoxDrawMode
 from armor_labeler.main import build_parser, create_main_window
+from armor_labeler.ui.dialogs import ConfigDialog
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -34,37 +35,34 @@ def _make_sample_dir(tmp_path: Path) -> Path:
     return img_dir
 
 
-def test_lite_tier_mounts_without_inference_panel(qapp, tmp_path: Path, monkeypatch):
+def test_lite_and_full_tiers_mount_ui_correctly(qapp, tmp_path: Path, monkeypatch):
     del qapp
     cfg_path = tmp_path / "settings.json"
     parser = build_parser()
 
-    # Lite mode: inference_panel must NOT be mounted
+    # Lite mode: inference_panel must NOT be mounted, manual panels & labels switcher present
     monkeypatch.setenv("ARMOR_LABELER_FORCE_LITE", "1")
     lite_win = create_main_window(parser.parse_args(["--config", str(cfg_path)]))
     assert lite_win.inference_panel is None
     assert "[LITE]" in lite_win.windowTitle()
+    assert lite_win.file_panel.change_labels_btn is not None
+    assert lite_win.inspector_panel.targets_list is not None
+    assert lite_win.inspector_panel.show_names_cb.isChecked()
     lite_win.close()
 
-
-@pytest.mark.full
-def test_full_tier_mounts_inference_panel(qapp, tmp_path: Path, monkeypatch):
-    del qapp
+    # Full mode: inference_panel MUST be mounted with preprocess & output_space controls
     monkeypatch.delenv("ARMOR_LABELER_FORCE_LITE", raising=False)
-    if not detect_capabilities().inference_available:
-        pytest.skip("Optional Full-tier inference dependencies are not installed")
-
-    cfg_path = tmp_path / "settings.json"
-    parser = build_parser()
-
-    # Full mode: inference_panel MUST be mounted
     full_win = create_main_window(parser.parse_args(["--config", str(cfg_path)]))
     assert full_win.inference_panel is not None
+    assert full_win.inference_panel.preprocess_combo.count() == 2
+    assert full_win.inference_panel.output_space_combo.count() == 2
     assert "[FULL]" in full_win.windowTitle()
     full_win.close()
 
 
-def test_canvas_corners_and_bbox_tools_undo_and_save(qapp, tmp_path: Path, monkeypatch):
+def test_canvas_corners_bbox_defaults_review_reset_and_config_dialog(
+    qapp, tmp_path: Path, monkeypatch
+):
     del qapp
     monkeypatch.setenv("ARMOR_LABELER_FORCE_LITE", "1")
     img_dir = _make_sample_dir(tmp_path)
@@ -81,8 +79,12 @@ def test_canvas_corners_and_bbox_tools_undo_and_save(qapp, tmp_path: Path, monke
     assert win.current_doc is not None
     assert len(win.current_doc.annotations) == 0
 
-    # 1. Create 4-corner armor with CreateCornersTool (including right-click pop)
+    # Set default color=1 (Red) & class=1 (前哨站) before creating a new target
     win.toolbar_panel.set_preset("armor_v2")
+    win.inspector_panel.color_combo.setCurrentIndex(1)
+    win.inspector_panel.class_combo.setCurrentIndex(1)
+
+    # 1. Create 4-corner armor with CreateCornersTool (including right-click pop)
     win._start_new_annotation()
     pts_img = [(40.0, 40.0), (40.0, 120.0), (140.0, 120.0), (140.0, 40.0)]
     tool = win.canvas._active_tool
@@ -95,16 +97,26 @@ def test_canvas_corners_and_bbox_tools_undo_and_save(qapp, tmp_path: Path, monke
     tool.on_mouse_press(
         win.canvas, win.canvas.viewport.image_to_widget(0.0, 0.0), Qt.MouseButton.RightButton
     )
-    assert len(tool.draft.points) == 1  # Right-click undid wrong second point
+    assert len(tool.draft.points) == 1
     for px, py in pts_img[1:]:
         tool.on_mouse_press(
             win.canvas, win.canvas.viewport.image_to_widget(px, py), Qt.MouseButton.LeftButton
         )
 
     assert len(win.current_doc.annotations) == 1
-    assert win.current_doc.annotations[0].preset_id == "armor_v2"
+    assert win.current_doc.annotations[0].color_id == 1
+    assert win.current_doc.annotations[0].class_id == 1
+    assert win.inspector_panel.targets_list.count() == 1
 
-    # 2. Switch to bbox_two_color + drag mode and create a box
+    # 2. Mark reviewed, then verify editing an annotation resets reviewed=False and undo restores it
+    win.inspector_panel.reviewed_cb.setChecked(True)
+    assert win.current_doc.reviewed
+    win._on_rotate_corners()
+    assert not win.current_doc.reviewed
+    win.undo()
+    assert win.current_doc.reviewed
+
+    # 3. Switch to bbox_two_color + drag mode and create a box
     win.toolbar_panel.set_preset("bbox_two_color")
     win.toolbar_panel.set_box_mode(BoxDrawMode.DRAG.value)
     win._start_new_annotation()
@@ -116,16 +128,78 @@ def test_canvas_corners_and_bbox_tools_undo_and_save(qapp, tmp_path: Path, monke
     drag_tool.on_mouse_release(win.canvas, p2, Qt.MouseButton.LeftButton)
 
     assert len(win.current_doc.annotations) == 2
-    assert win.current_doc.annotations[1].preset_id == "bbox_two_color"
+    assert win.inspector_panel.targets_list.count() == 2
 
-    # 3. Undo & redo work cleanly
-    win.undo()
-    assert len(win.current_doc.annotations) == 1
-    win.redo()
-    assert len(win.current_doc.annotations) == 2
-
-    # 4. Mark reviewed and save to disk
-    win.inspector_panel.reviewed_cb.setChecked(True)
+    # 4. Toggle show_names and save to disk
+    win.inspector_panel.show_names_cb.setChecked(False)
+    assert not win.canvas.show_names
     win.save_current_document()
-    assert (lbl_dir / "白旧3_01.png.json").is_file()
+    saved_file = lbl_dir / "白旧3_01.png.json"
+    assert saved_file.is_file()
+    saved_data = json.loads(saved_file.read_text(encoding="utf-8"))
+    assert saved_data["image"]["width"] == 320
+
+    # 5. ConfigDialog live validation
+    dlg = ConfigDialog(win.settings, win)
+    dlg._validate_and_accept()
+    assert dlg.result_settings is not None
     win.close()
+
+
+def test_offline_exposure_controls_preview_persistence_and_raw_protection(
+    qapp, tmp_path: Path, monkeypatch
+):
+    del qapp
+    monkeypatch.setenv("ARMOR_LABELER_FORCE_LITE", "1")
+    img_dir = tmp_path / "dark_frames"
+    img_dir.mkdir(parents=True)
+    for name in ("dark_01.png", "dark_02.png"):
+        arr = np.full((120, 160, 3), 10, dtype=np.uint8)
+        ok, buf = cv2.imencode(".png", arr)
+        assert ok
+        buf.tofile(str(img_dir / name))
+
+    cfg_path = tmp_path / "settings.json"
+    args = build_parser().parse_args(["--images", str(img_dir), "--config", str(cfg_path)])
+    win = create_main_window(args)
+
+    assert win.canvas.exposure_ev == 0.0
+    assert win.canvas._pixmap is not None
+    assert win.canvas._pixmap.toImage().pixelColor(10, 10).red() == 10
+    assert not win.toolbar_panel.exposure_reset_btn.isEnabled()
+
+    # Adjust slider to +3.0 EV (slider value 30 -> 8x gain: 10 -> 80)
+    win.toolbar_panel.exposure_slider.setValue(30)
+    assert win.toolbar_panel.exposure_spin.value() == pytest.approx(3.0)
+    assert win.toolbar_panel.exposure_gain_label.text() == "8.0×"
+    assert win.toolbar_panel.exposure_reset_btn.isEnabled()
+    assert win.canvas.exposure_ev == pytest.approx(3.0)
+    assert win.canvas._pixmap.toImage().pixelColor(10, 10).red() == 80
+    # Raw image in memory and on disk remains untouched
+    assert win.canvas._raw_image_bgr is not None
+    assert int(win.canvas._raw_image_bgr[10, 10, 0]) == 10
+
+    # Switching to next image preserves current offline exposure boost
+    win.file_panel.step_selection(1)
+    assert win.current_doc is not None
+    assert win.current_doc.relative_path.name == "dark_02.png"
+    assert win.canvas.exposure_ev == pytest.approx(3.0)
+    assert win.canvas._pixmap.toImage().pixelColor(10, 10).red() == 80
+
+    # Step shortcuts (+0.5 EV / -0.5 EV) and persistence on close
+    win._step_exposure(0.5)
+    assert win.settings.offline_exposure_ev == pytest.approx(3.5)
+    win.close()
+
+    reopened = create_main_window(args)
+    assert reopened.settings.offline_exposure_ev == pytest.approx(3.5)
+    assert reopened.canvas.exposure_ev == pytest.approx(3.5)
+    assert reopened.toolbar_panel.exposure_slider.value() == 35
+
+    # Reset button restores 0.0 EV (original pixel value 10)
+    reopened.toolbar_panel.exposure_reset_btn.click()
+    assert reopened.canvas.exposure_ev == 0.0
+    assert reopened.canvas._pixmap is not None
+    assert reopened.canvas._pixmap.toImage().pixelColor(10, 10).red() == 10
+    assert not reopened.toolbar_panel.exposure_reset_btn.isEnabled()
+    reopened.close()

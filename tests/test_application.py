@@ -11,11 +11,13 @@ import pytest
 
 from armor_labeler.application import (
     AddAnnotationCommand,
+    AppSettings,
     AutoLabelService,
     ExportOptions,
     ExportService,
     InferenceSettings,
     ReplaceAnnotationCommand,
+    SettingsService,
     UndoStack,
     WorkspaceService,
 )
@@ -114,17 +116,24 @@ def test_export_service_zero_copy_manifest_and_corrupt_abort(tmp_path: Path):
     # Verify relative image_root resolves cleanly back to ws.images_dir without copying images
     assert (manifest_file.parent / manifest["image_root"]).resolve() == ws.images_dir
 
-    # YOLO-Pose export must reject OOB point
+    # YOLO-Pose export must reject OOB point AND clean up temporary staging dir (no leftover files!)
+    export_parent = root / "exports"
+    before_entries = set(export_parent.iterdir())
     with pytest.raises(ValueError, match="out-of-bounds"):
         exp_svc.export(
             ws,
             ExportOptions(
-                output_parent=root / "exports",
+                output_parent=export_parent,
                 corner_format=ExportFormat.YOLO_POSE,
                 reviewed_only=True,
                 export_name="export_yolo_fail",
             ),
         )
+    assert set(export_parent.iterdir()) == before_entries
+
+    # Dimension mismatch check protects against swapped/resized image files
+    with pytest.raises(ValueError, match="does not match"):
+        ws.load_document(Path("a.png"), actual_size=(640, 480))
 
     # Corrupt JSON in c.png must abort export & block overwrite
     bad_json = ws.repository.label_path_for(Path("c.png"))
@@ -187,3 +196,25 @@ def test_batch_autolabel_protects_existing_labels_and_supports_cancel(tmp_path: 
     reloaded_auto = ws.load_document(seen[0])
     assert not reloaded_auto.reviewed
     assert reloaded_auto.annotations[0].source == AnnotationSource.MODEL
+
+
+def test_settings_service_persists_and_validates_offline_exposure(tmp_path: Path):
+    cfg_path = tmp_path / "settings.json"
+    svc = SettingsService(cfg_path)
+
+    # Missing field in older settings defaults gracefully to 0.0 EV
+    cfg_path.write_text('{"schema_version": 2, "active_preset_id": "armor_v2"}\n', encoding="utf-8")
+    loaded = svc.load()
+    assert loaded.offline_exposure_ev == 0.0
+
+    # Round-trip save/load preserves configured exposure
+    loaded.offline_exposure_ev = 3.5
+    svc.save(loaded)
+    reloaded = svc.load()
+    assert reloaded.offline_exposure_ev == 3.5
+
+    # Out-of-range values fail strict validation
+    with pytest.raises(ValueError, match="offline_exposure_ev"):
+        AppSettings.from_dict({"offline_exposure_ev": -0.5})
+    with pytest.raises(ValueError, match="offline_exposure_ev"):
+        AppSettings.from_dict({"offline_exposure_ev": 6.5})

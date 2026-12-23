@@ -22,7 +22,7 @@ from ...application.settings_service import InferenceSettings
 
 
 class InferencePanel(QWidget):
-    """Controls local ONNX / OpenVINO pre-labeling (single image & batch unsaved-only)."""
+    """Controls ONNX / OpenVINO pre-labeling with preprocess, output-space, and contract hints."""
 
     settings_changed = Signal(object)  # InferenceSettings
     infer_current_clicked = Signal()
@@ -34,18 +34,23 @@ class InferencePanel(QWidget):
         self._settings = settings
         self._updating = False
 
-        box = QGroupBox("自动预标注 (Full 档)")
+        box = QGroupBox("自动预标注 (ONNX / OpenVINO)")
         form = QFormLayout(box)
+        self._form = form
+
+        self.provider_label = QLabel("尚未加载模型")
+        self.provider_label.setWordWrap(True)
+        form.addRow("推理后端", self.provider_label)
 
         model_row = QHBoxLayout()
         self.model_edit = QLineEdit(settings.model_path)
         self.model_edit.setPlaceholderText("选择 .onnx 或 OpenVINO .xml 模型")
         self.model_edit.editingFinished.connect(self._emit_settings)
-        self.browse_btn = QPushButton("浏览...")
+        self.browse_btn = QPushButton("选择模型…")
         self.browse_btn.clicked.connect(self._browse_model)
         model_row.addWidget(self.model_edit, stretch=1)
         model_row.addWidget(self.browse_btn)
-        form.addRow("模型:", model_row)
+        form.addRow("模型文件", model_row)
 
         self.backend_combo = QComboBox()
         for val, label in (
@@ -54,9 +59,8 @@ class InferencePanel(QWidget):
             ("onnxruntime", "ONNX Runtime (GPU/CPU)"),
         ):
             self.backend_combo.addItem(label, val)
-        self._select_combo(self.backend_combo, settings.backend)
         self.backend_combo.currentIndexChanged.connect(self._emit_settings)
-        form.addRow("推理引擎:", self.backend_combo)
+        form.addRow("执行引擎", self.backend_combo)
 
         self.adapter_combo = QComboBox()
         for val, label in (
@@ -66,38 +70,42 @@ class InferencePanel(QWidget):
             ("shenzhen_0526", "旧 Shenzhen-0526 (22 列)"),
         ):
             self.adapter_combo.addItem(label, val)
-        self._select_combo(self.adapter_combo, settings.adapter)
         self.adapter_combo.currentIndexChanged.connect(self._emit_settings)
-        form.addRow("模型协议:", self.adapter_combo)
+        form.addRow("模型协议", self.adapter_combo)
+
+        self.preprocess_combo = QComboBox()
+        self.preprocess_combo.addItem("Letterbox 等比例填充", "letterbox")
+        self.preprocess_combo.addItem("直接缩放 (Stretch)", "stretch")
+        self.preprocess_combo.currentIndexChanged.connect(self._emit_settings)
+        form.addRow("输入预处理", self.preprocess_combo)
+
+        self.output_space_combo = QComboBox()
+        self.output_space_combo.addItem("网络输入像素（还原原图）", "input")
+        self.output_space_combo.addItem("原图像素（直接使用）", "original")
+        self.output_space_combo.currentIndexChanged.connect(self._emit_settings)
+        form.addRow("模型输出坐标", self.output_space_combo)
 
         self.conf_spin = QDoubleSpinBox()
-        self.conf_spin.setRange(0.01, 0.99)
+        self.conf_spin.setRange(0.0, 1.0)
         self.conf_spin.setSingleStep(0.05)
-        self.conf_spin.setValue(float(settings.confidence))
         self.conf_spin.valueChanged.connect(self._emit_settings)
-        form.addRow("置信度:", self.conf_spin)
+        form.addRow("置信度阈值", self.conf_spin)
 
         self.iou_spin = QDoubleSpinBox()
-        self.iou_spin.setRange(0.05, 0.95)
+        self.iou_spin.setRange(0.0, 1.0)
         self.iou_spin.setSingleStep(0.05)
-        self.iou_spin.setValue(float(settings.iou))
         self.iou_spin.valueChanged.connect(self._emit_settings)
-        form.addRow("NMS IoU:", self.iou_spin)
+        form.addRow("NMS IoU", self.iou_spin)
 
-        self.provider_label = QLabel("尚未加载模型")
-        self.provider_label.setWordWrap(True)
-        form.addRow("运行后端:", self.provider_label)
-
-        btn_row = QHBoxLayout()
-        self.infer_cur_btn = QPushButton("预标注当前图 (I)")
+        self.infer_cur_btn = QPushButton("当前图推理（追加） [I]")
         self.infer_cur_btn.clicked.connect(self.infer_current_clicked.emit)
-        self.infer_batch_btn = QPushButton("批量推理(仅未保存)")
-        self.infer_batch_btn.clicked.connect(self.infer_batch_clicked.emit)
-        btn_row.addWidget(self.infer_cur_btn)
-        btn_row.addWidget(self.infer_batch_btn)
-        form.addRow(btn_row)
+        form.addRow(self.infer_cur_btn)
 
-        self.stop_btn = QPushButton("停止推理")
+        self.infer_batch_btn = QPushButton("批量推理（仅未保存图片）")
+        self.infer_batch_btn.clicked.connect(self.infer_batch_clicked.emit)
+        form.addRow(self.infer_batch_btn)
+
+        self.stop_btn = QPushButton("停止批量")
         self.stop_btn.setEnabled(False)
         self.stop_btn.clicked.connect(self.stop_clicked.emit)
         form.addRow(self.stop_btn)
@@ -106,15 +114,70 @@ class InferencePanel(QWidget):
         self.progress.setVisible(False)
         form.addRow(self.progress)
 
+        self.contract_hint = QLabel()
+        self.contract_hint.setWordWrap(True)
+        self.contract_hint.setStyleSheet(
+            "color: #a0aebe; padding: 8px; background: #18212e; border-radius: 5px;"
+        )
+        form.addRow(self.contract_hint)
+
         layout = QVBoxLayout(self)
         layout.setContentsMargins(6, 0, 6, 6)
         layout.addWidget(box)
+
+        self.sync_from_settings(settings)
+
+    def sync_from_settings(self, settings: InferenceSettings) -> None:
+        self._updating = True
+        self._settings = settings
+        self.model_edit.setText(settings.model_path)
+        self._select_combo(self.backend_combo, settings.backend)
+        self._select_combo(self.adapter_combo, settings.adapter)
+        self._select_combo(self.preprocess_combo, settings.preprocess)
+        self._select_combo(self.output_space_combo, settings.output_coordinates)
+        self.conf_spin.setValue(float(settings.confidence))
+        self.iou_spin.setValue(float(settings.iou))
+        self._update_contract_hint()
+        self._updating = False
 
     @staticmethod
     def _select_combo(combo: QComboBox, value: str) -> None:
         idx = combo.findData(value)
         if idx >= 0:
             combo.setCurrentIndex(idx)
+
+    def _update_contract_hint(self) -> None:
+        adapter = str(self.adapter_combo.currentData() or "auto")
+        show_custom_geo = adapter in ("auto", "v8n_0726")
+        self._form.setRowVisible(self.preprocess_combo, show_custom_geo)
+        self._form.setRowVisible(self.output_space_combo, show_custom_geo)
+
+        if adapter == "armor_v2_11col":
+            self.contract_hint.setText(
+                "v2 11 列契约 · 640×640 RGB Letterbox (pad=114)\n"
+                "输出 [1, N, 11]：xLT..yRT, class_id, color_id, conf\n"
+                "自动逆映射回原图像素坐标"
+            )
+        elif adapter == "shenzhen_0526":
+            self.contract_hint.setText(
+                "Shenzhen 0526 · 640×640 左上贴图补黑\n"
+                "输出 [1, 25200, 22] · 自动过滤未知类并还原原图像素"
+            )
+        elif adapter == "v8n_0726":
+            coord = (
+                "网络输入像素按预处理还原原图"
+                if self.output_space_combo.currentData() == "input"
+                else "直接采用模型原图坐标"
+            )
+            self.contract_hint.setText(
+                f"旧 v8n-0726 · {self._settings.input_width}×{self._settings.input_height}\n"
+                f"颜色 0:4 / 类别 4:13 / 点位 13:21\n{coord}"
+            )
+        else:
+            self.contract_hint.setText(
+                "自动识别模型输出契约（支持 v2 11 列 ONNX/OpenVINO、旧 v8n-0726 与 Shenzhen-0526）。\n"
+                "所有保存标注均统一为原图像素坐标。"
+            )
 
     def _browse_model(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -125,6 +188,7 @@ class InferencePanel(QWidget):
         )
         if path:
             self.model_edit.setText(path)
+            self.set_provider_status("尚未加载新模型")
             self._emit_settings()
 
     def _emit_settings(self) -> None:
@@ -133,16 +197,28 @@ class InferencePanel(QWidget):
         self._settings.model_path = self.model_edit.text().strip()
         self._settings.backend = str(self.backend_combo.currentData())
         self._settings.adapter = str(self.adapter_combo.currentData())
+        self._settings.preprocess = str(self.preprocess_combo.currentData())
+        self._settings.output_coordinates = str(self.output_space_combo.currentData())
         self._settings.confidence = float(self.conf_spin.value())
         self._settings.iou = float(self.iou_spin.value())
+        self._update_contract_hint()
         self.settings_changed.emit(self._settings)
 
     def set_provider_status(self, text: str) -> None:
         self.provider_label.setText(text)
+        self.provider_label.setToolTip(text)
 
     def set_busy(self, busy: bool, total: int = 0) -> None:
-        self.infer_cur_btn.setEnabled(not busy)
-        self.infer_batch_btn.setEnabled(not busy)
+        for widget in (
+            self.infer_cur_btn,
+            self.infer_batch_btn,
+            self.browse_btn,
+            self.backend_combo,
+            self.adapter_combo,
+            self.preprocess_combo,
+            self.output_space_combo,
+        ):
+            widget.setEnabled(not busy)
         self.stop_btn.setEnabled(busy)
         self.progress.setVisible(busy and total > 0)
         if total > 0:

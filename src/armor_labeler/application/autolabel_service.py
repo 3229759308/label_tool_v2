@@ -81,6 +81,7 @@ class AutoLabelService:
         preset_id: str,
         cancel_token: CancelToken,
         on_progress: Callable[[int, int, AutoLabelItemResult], Any] | None = None,
+        should_skip_fn: Callable[[Path], bool] | None = None,
     ) -> AutoLabelBatchSummary:
         """Run inference ONLY on images without any existing label JSON (protects manual work)."""
         targets = workspace.unsaved_entries()
@@ -98,10 +99,21 @@ class AutoLabelService:
             if cancel_token.is_cancelled:
                 cancelled = True
                 break
+            # Re-check disk & active dirty state right before inference/commit to protect manual edits
+            if workspace.repository.exists(entry.relative_path) or (
+                should_skip_fn is not None and should_skip_fn(entry.relative_path)
+            ):
+                skipped += 1
+                continue
             try:
                 image_bgr = self._read_image(entry.image_path)
                 h, w = image_bgr.shape[:2]
                 anns, provider = self._predict(image_bgr, settings, preset)
+                if workspace.repository.exists(entry.relative_path) or (
+                    should_skip_fn is not None and should_skip_fn(entry.relative_path)
+                ):
+                    skipped += 1
+                    continue
                 doc = ImageDocument(
                     image_path=entry.image_path,
                     relative_path=entry.relative_path,

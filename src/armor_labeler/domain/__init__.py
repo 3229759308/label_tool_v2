@@ -1,5 +1,15 @@
 """Pure domain layer: zero UI, OpenCV, or inference runtime dependencies."""
 
+from .exposure import (
+    EXPOSURE_EV_MAX,
+    EXPOSURE_EV_MIN,
+    EXPOSURE_EV_STEP,
+    apply_offline_exposure,
+    build_exposure_lut,
+    clamp_exposure_ev,
+    exposure_gain,
+    validate_exposure_ev,
+)
 from .geometry import (
     box_points,
     clamp_points,
@@ -33,6 +43,9 @@ from .presets import BUILTIN_PRESETS, PresetRegistry, PresetSpec, ShapeType
 
 __all__ = [
     "BUILTIN_PRESETS",
+    "EXPOSURE_EV_MAX",
+    "EXPOSURE_EV_MIN",
+    "EXPOSURE_EV_STEP",
     "Annotation",
     "AnnotationRepository",
     "AnnotationSource",
@@ -49,9 +62,13 @@ __all__ = [
     "PresetSpec",
     "ReviewStatus",
     "ShapeType",
+    "apply_offline_exposure",
     "box_points",
+    "build_exposure_lut",
+    "clamp_exposure_ev",
     "clamp_points",
     "corners_bounding_box",
+    "exposure_gain",
     "has_out_of_bounds_points",
     "is_axis_aligned_box",
     "move_box_corner",
@@ -59,4 +76,5 @@ __all__ = [
     "reverse_corners_order",
     "rotate_corners_start",
     "translate_points",
+    "validate_exposure_ev",
 ]

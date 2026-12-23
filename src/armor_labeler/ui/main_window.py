@@ -1,16 +1,21 @@
-"""Lightweight MainWindow shell assembling panels, shortcuts, and autosave without business bloat."""
+"""Lightweight MainWindow shell assembling dual toolbars, panels, dialogs, and safe async workflows."""
 
 from __future__ import annotations
 
 from pathlib import Path
+from uuid import uuid4
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QAction, QCloseEvent, QKeyEvent, QKeySequence
 from PySide6.QtWidgets import (
+    QApplication,
+    QDoubleSpinBox,
     QFileDialog,
     QMainWindow,
     QMessageBox,
+    QScrollArea,
     QSplitter,
+    QToolBar,
     QVBoxLayout,
     QWidget,
 )
@@ -33,19 +38,19 @@ from ..application.export_service import ExportService
 from ..application.settings_service import AppSettings, InferenceSettings, SettingsService
 from ..application.workspace_service import WorkspaceService, default_labels_dir
 from ..capabilities import AppCapabilities
+from ..domain.exposure import EXPOSURE_EV_STEP, clamp_exposure_ev, exposure_gain
 from ..domain.geometry import (
-    clamp_points,
     move_box_corner,
     reverse_corners_order,
     rotate_corners_start,
     translate_points,
 )
 from ..domain.models import AnnotationSource, BoxDrawMode, ImageDocument
-from ..domain.presets import PresetRegistry, ShapeType
+from ..domain.presets import PresetRegistry, PresetSpec, ShapeType
 from ..infrastructure.platform.image_io import read_image_bgr, read_image_size
 from ..infrastructure.storage.json_repository import JsonAnnotationRepository
 from .canvas import CanvasWidget
-from .dialogs import ExportDialog, HelpDialog
+from .dialogs import ConfigDialog, ExportDialog, HelpDialog
 from .panels import FileListPanel, InferencePanel, InspectorPanel, PresetToolbar
 from .workers import BatchInferenceWorker, SingleInferenceWorker
 
@@ -71,6 +76,7 @@ class MainWindow(QMainWindow):
         self._clear_cache = clear_inference_cache_fn
 
         self.settings: AppSettings = self.settings_service.load()
+        self._apply_custom_presets()
         if self.settings.active_preset_id not in self.presets:
             self.settings.active_preset_id = self.presets.all()[0].preset_id
 
@@ -80,34 +86,95 @@ class MainWindow(QMainWindow):
         self.undo_stack = UndoStack()
         self._active_worker: SingleInferenceWorker | BatchInferenceWorker | None = None
 
-        self.setWindowTitle(f"Armor Labeler v2 [{capabilities.tier.upper()}]")
-        self.resize(1380, 860)
+        self.resize(1520, 930)
+        self._update_window_title()
 
         self._autosave_timer = QTimer(self)
         self._autosave_timer.setSingleShot(True)
         self._autosave_timer.setInterval(self.settings.autosave_ms)
         self._autosave_timer.timeout.connect(self.save_current_document)
 
+        self._settings_timer = QTimer(self)
+        self._settings_timer.setSingleShot(True)
+        self._settings_timer.setInterval(500)
+        self._settings_timer.timeout.connect(self._persist_settings)
+
         self._build_ui()
-        self._build_menus_and_shortcuts()
         self._apply_initial_settings()
+        self.statusBar().showMessage(
+            f"打开图片文件夹；或使用 --images 指定输入目录。({capabilities.tier.upper()} 模式)"
+        )
+
+    def _apply_custom_presets(self) -> None:
+        for pid, p_dict in self.settings.custom_presets.items():
+            payload = dict(p_dict)
+            payload.setdefault("preset_id", pid)
+            self.presets.register(PresetSpec.from_dict(payload))
 
     def _build_ui(self) -> None:
+        # Row 1: Action Toolbar
+        action_tb = QToolBar("标注操作", self)
+        action_tb.setMovable(False)
+        self.addToolBar(action_tb)
+        self._add_action(action_tb, "打开文件夹", "Ctrl+O", self.open_directory_dialog)
+        self._add_action(
+            action_tb, "保存", "Ctrl+S", lambda: self.save_current_document(force=True)
+        )
+        action_tb.addSeparator()
+        self._add_action(action_tb, "上一张 [A]", "A", lambda: self.file_panel.step_selection(-1))
+        self._add_action(action_tb, "下一张 [D]", "D", lambda: self.file_panel.step_selection(1))
+        self.new_action = self._add_action(
+            action_tb, "新建角点 [N]", "N", self._start_new_annotation
+        )
+        self._add_action(action_tb, "适应画布 [F]", "F", self._fit_canvas)
+        self._add_action(action_tb, "撤销", "Ctrl+Z", self.undo)
+        self._add_action(action_tb, "重做", "Ctrl+Shift+Z", self.redo)
+        self._add_action(action_tb, "删除", "Delete", self._on_delete_selected)
+        self._add_action(action_tb, "取消工具", "Escape", self._cancel_tool)
+        action_tb.addSeparator()
+
+        if self.capabilities.inference_available and self.autolabel_service is not None:
+            self._add_action(action_tb, "当前图推理 [I]", "I", self.run_single_inference)
+        self._add_action(action_tb, "配置", None, self.open_config_dialog)
+        self._add_action(action_tb, "导出", None, self._open_export_dialog)
+        self._add_action(action_tb, "帮助", "F1", self._show_help)
+
+        # Row 2: Format / Preset Toolbar (always visible even when Row 1 overflows)
+        self.addToolBarBreak()
+        format_tb = QToolBar("标注格式", self)
+        format_tb.setMovable(False)
         self.toolbar_panel = PresetToolbar(self.presets)
         self.toolbar_panel.preset_changed.connect(self._on_preset_changed)
         self.toolbar_panel.box_mode_changed.connect(self._on_box_mode_changed)
-        self.toolbar_panel.allow_oob_changed.connect(self._on_allow_oob_changed)
-        self.toolbar_panel.new_annotation_clicked.connect(self._start_new_annotation)
-        self.toolbar_panel.export_clicked.connect(self._open_export_dialog)
+        self.toolbar_panel.exposure_changed.connect(self._on_exposure_changed)
+        format_tb.addWidget(self.toolbar_panel)
+        self.addToolBar(format_tb)
 
+        self._add_window_shortcut("[", lambda: self._step_exposure(-EXPOSURE_EV_STEP))
+        self._add_window_shortcut("]", lambda: self._step_exposure(EXPOSURE_EV_STEP))
+        self._add_window_shortcut("Ctrl+0", self._reset_exposure)
+
+        # Left Panel: Virtualized File List + Labels Dir Switcher
         self.file_panel = FileListPanel()
         self.file_panel.image_selected.connect(self._on_select_image)
+        self.file_panel.change_labels_dir_clicked.connect(self.choose_labels_dialog)
 
+        # Center: Canvas Widget
         self.canvas = CanvasWidget(self.presets)
         self.canvas.command_requested.connect(self._apply_command)
-        self.canvas.selection_changed.connect(self._on_selection_changed)
+        self.canvas.selection_changed.connect(self._on_canvas_selection_changed)
+        self.canvas.status_changed.connect(self.statusBar().showMessage)
+
+        # Right Scrollable Sidebar: Inspector + Optional Full-tier Inference Panel
+        right_scroll = QScrollArea()
+        right_scroll.setWidgetResizable(True)
+        right_scroll.setMinimumWidth(330)
+        right_container = QWidget()
+        right_layout = QVBoxLayout(right_container)
+        right_layout.setContentsMargins(0, 0, 0, 0)
 
         self.inspector_panel = InspectorPanel(self.presets)
+        self.inspector_panel.target_selected.connect(self._on_inspector_target_selected)
         self.inspector_panel.color_changed.connect(self._on_inspector_color)
         self.inspector_panel.class_changed.connect(self._on_inspector_class)
         self.inspector_panel.point_edited.connect(self._on_inspector_point_edited)
@@ -115,14 +182,11 @@ class MainWindow(QMainWindow):
         self.inspector_panel.reverse_order_clicked.connect(self._on_reverse_corners)
         self.inspector_panel.duplicate_clicked.connect(self._on_duplicate_selected)
         self.inspector_panel.delete_clicked.connect(self._on_delete_selected)
+        self.inspector_panel.allow_oob_toggled.connect(self._on_allow_oob_changed)
+        self.inspector_panel.show_names_toggled.connect(self._on_show_names_changed)
         self.inspector_panel.reviewed_toggled.connect(self._on_reviewed_toggled)
+        right_layout.addWidget(self.inspector_panel)
 
-        right_container = QWidget()
-        right_layout = QVBoxLayout(right_container)
-        right_layout.setContentsMargins(0, 0, 0, 0)
-        right_layout.addWidget(self.inspector_panel, stretch=1)
-
-        # Dynamically mount Full-tier inference panel ONLY when inference plugin is active
         self.inference_panel: InferencePanel | None = None
         if self.capabilities.inference_available and self.autolabel_service is not None:
             self.inference_panel = InferencePanel(self.settings.inference)
@@ -132,76 +196,109 @@ class MainWindow(QMainWindow):
             self.inference_panel.stop_clicked.connect(self._stop_inference)
             right_layout.addWidget(self.inference_panel)
 
+        right_layout.addStretch(1)
+        right_scroll.setWidget(right_container)
+
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.addWidget(self.file_panel)
         splitter.addWidget(self.canvas)
-        splitter.addWidget(right_container)
-        splitter.setSizes([280, 820, 300])
+        splitter.addWidget(right_scroll)
+        splitter.setSizes([260, 910, 350])
+        splitter.setStretchFactor(1, 1)
+        self.setCentralWidget(splitter)
 
-        central = QWidget()
-        root_layout = QVBoxLayout(central)
-        root_layout.setContentsMargins(0, 0, 0, 0)
-        root_layout.addWidget(self.toolbar_panel)
-        root_layout.addWidget(splitter, stretch=1)
-        self.setCentralWidget(central)
-        self.statusBar().showMessage(f"就绪 ({self.capabilities.tier.upper()} 模式)")
-
-    def _build_menus_and_shortcuts(self) -> None:
-        file_menu = self.menuBar().addMenu("文件")
-        self._add_action(file_menu, "打开图片目录...", "Ctrl+O", self.open_directory_dialog)
-        self._add_action(file_menu, "保存当前标注", "Ctrl+S", self.save_current_document)
-        self._add_action(file_menu, "导出数据集...", None, self._open_export_dialog)
-
-        edit_menu = self.menuBar().addMenu("编辑")
-        self._add_action(edit_menu, "撤销", "Ctrl+Z", self.undo)
-        self._add_action(edit_menu, "重做", "Ctrl+Shift+Z", self.redo)
-        self._add_action(edit_menu, "新建目标", "N", self._start_new_annotation)
-        self._add_action(edit_menu, "删除选中目标", "Delete", self._on_delete_selected)
-        self._add_action(edit_menu, "取消当前工具", "Escape", self.canvas.cancel_active_tool)
-
-        view_menu = self.menuBar().addMenu("视图")
-        self._add_action(view_menu, "上一张", "A", lambda: self.file_panel.step_selection(-1))
-        self._add_action(view_menu, "下一张", "D", lambda: self.file_panel.step_selection(1))
-        self._add_action(view_menu, "适应画布", "F", self.canvas.fit_view)
-
-        if self.inference_panel is not None:
-            infer_menu = self.menuBar().addMenu("预标注")
-            self._add_action(infer_menu, "推理当前图片", "I", self.run_single_inference)
-            self._add_action(infer_menu, "批量推理未保存图片", None, self.run_batch_inference)
-
-        help_menu = self.menuBar().addMenu("帮助")
-        self._add_action(help_menu, "快捷键说明", "F1", self._show_help)
-
-    def _add_action(self, menu, label: str, shortcut: str | None, slot) -> QAction:
+    def _add_action(self, toolbar: QToolBar, label: str, shortcut: str | None, slot) -> QAction:
         act = QAction(label, self)
         if shortcut:
             act.setShortcut(QKeySequence(shortcut))
         act.triggered.connect(slot)
-        menu.addAction(act)
+        toolbar.addAction(act)
+        return act
+
+    def _add_window_shortcut(self, shortcut: str, slot) -> QAction:
+        act = QAction(self)
+        act.setShortcut(QKeySequence(shortcut))
+        act.triggered.connect(slot)
+        self.addAction(act)
         return act
 
     def _apply_initial_settings(self) -> None:
-        self.toolbar_panel.set_preset(self.settings.active_preset_id)
+        pid = self.settings.active_preset_id
+        self.toolbar_panel.set_preset(pid)
         self.toolbar_panel.set_box_mode(self.settings.box_draw_mode)
-        self.toolbar_panel.oob_checkbox.setChecked(self.settings.allow_out_of_bounds)
-        self.canvas.active_preset_id = self.settings.active_preset_id
+        self.toolbar_panel.set_exposure_ev(self.settings.offline_exposure_ev)
+        self.canvas.active_preset_id = pid
         self.canvas.box_draw_mode = BoxDrawMode(self.settings.box_draw_mode)
         self.canvas.allow_out_of_bounds = self.settings.allow_out_of_bounds
+        self.canvas.set_show_names(self.settings.show_names)
+        self.canvas.set_exposure_ev(self.settings.offline_exposure_ev)
+        self.inspector_panel.set_options(
+            allow_oob=self.settings.allow_out_of_bounds,
+            show_names=self.settings.show_names,
+        )
+        self._sync_preset_ui(pid)
+
+    def _sync_preset_ui(self, preset_id: str) -> None:
+        preset = self.presets.get(preset_id)
+        self.new_action.setText(
+            "新建方框 [N]" if preset.shape_type == ShapeType.BBOX else "新建角点 [N]"
+        )
+        self.inspector_panel.set_active_preset(
+            preset_id, self.canvas.get_preset_defaults(preset_id)
+        )
+
+    def _update_window_title(self) -> None:
+        tier = self.capabilities.tier.upper()
+        prefix = "* " if self._dirty else ""
+        if self.current_doc is not None:
+            name = self.current_doc.image_path.name
+            self.setWindowTitle(f"{prefix}{name} · Armor Labeler v2 [{tier}]")
+        elif self.workspace is not None:
+            self.setWindowTitle(f"{self.workspace.images_dir.name} · Armor Labeler v2 [{tier}]")
+        else:
+            self.setWindowTitle(f"Armor Labeler v2 [{tier}]")
+
+    def _is_inferring(self) -> bool:
+        return self._active_worker is not None and self._active_worker.isRunning()
+
+    def _persist_settings(self) -> None:
+        try:
+            self.settings_service.save(self.settings)
+        except Exception as exc:
+            QMessageBox.warning(self, "配置保存失败", str(exc))
 
     # --- Workspace operations ---
 
     def open_directory_dialog(self) -> None:
-        chosen = QFileDialog.getExistingDirectory(
-            self, "选择图片目录", self.settings.last_images_dir
-        )
+        if self._is_inferring():
+            self.statusBar().showMessage("请先停止批量推理，再切换文件夹。")
+            return
+        start = self.settings.last_images_dir or str(Path.home())
+        chosen = QFileDialog.getExistingDirectory(self, "选择图片目录", start)
         if chosen:
             self.open_workspace(Path(chosen))
 
+    def choose_labels_dialog(self) -> None:
+        if self.workspace is None:
+            return
+        if self._is_inferring():
+            self.statusBar().showMessage("请先停止批量推理，再更换标签目录。")
+            return
+        chosen = QFileDialog.getExistingDirectory(
+            self, "选择标签目录", str(self.workspace.images_dir.parent)
+        )
+        if chosen:
+            self.open_workspace(self.workspace.images_dir, Path(chosen))
+
     def open_workspace(self, images_dir: Path, labels_dir: Path | None = None) -> None:
-        self.save_current_document()
+        if not self.save_current_document():
+            return
         resolved_images = images_dir.expanduser().resolve(strict=True)
+        use_sz = self.settings.active_preset_id == "armor_shenzhen_0526"
         resolved_labels = (
-            labels_dir.expanduser().resolve() if labels_dir else default_labels_dir(resolved_images)
+            labels_dir.expanduser().resolve()
+            if labels_dir
+            else default_labels_dir(resolved_images, shenzhen_suffix=use_sz)
         )
         repo = JsonAnnotationRepository(resolved_labels)
         self.workspace = WorkspaceService(
@@ -212,29 +309,37 @@ class MainWindow(QMainWindow):
             image_size_reader=read_image_size,
         )
         entries = self.workspace.scan()
+        self.file_panel.set_directories(resolved_images, resolved_labels)
         self.file_panel.set_entries(entries, self.workspace.summary_counts())
         self.settings.last_images_dir = str(resolved_images)
         self.settings.last_labels_dir = str(resolved_labels)
-        self.settings_service.save(self.settings)
+        self._settings_timer.start()
+
+        self.current_doc = None
+        self._dirty = False
+        self.undo_stack.clear()
+        self.canvas.set_image_bgr(None)
+        self.canvas.set_annotations([])
+        self._update_window_title()
 
         if entries:
             self.file_panel.select_relative_path(entries[0].relative_path)
-        else:
-            self.current_doc = None
-            self.canvas.set_image_bgr(None)
-        self.statusBar().showMessage(f"已打开 {resolved_images} ({len(entries)} 张图片)")
+        self.statusBar().showMessage(f"已打开 {resolved_images}（{len(entries)} 张图片）")
 
     def _on_select_image(self, relative_path: Path) -> None:
         if self.workspace is None:
             return
         if self.current_doc is not None and self.current_doc.relative_path == relative_path:
             return
-        self.save_current_document()
+        if not self.save_current_document():
+            return
         try:
-            doc = self.workspace.load_document(relative_path)
-            img_bgr = read_image_bgr(doc.image_path)
+            img_path = self.workspace.images_dir / relative_path
+            img_bgr = read_image_bgr(img_path)
+            h, w = img_bgr.shape[:2]
+            doc = self.workspace.load_document(relative_path, actual_size=(w, h))
         except Exception as exc:
-            QMessageBox.critical(self, "读取失败", f"无法打开 {relative_path}:\n{exc}")
+            QMessageBox.critical(self, "读取失败，未覆盖标签", f"{relative_path}:\n{exc}")
             return
 
         self.current_doc = doc
@@ -242,24 +347,33 @@ class MainWindow(QMainWindow):
         self.undo_stack.clear()
         self.canvas.cancel_active_tool()
         self.canvas.set_image_bgr(img_bgr, fit=True)
-        self.canvas.set_annotations(doc.annotations)
         self.canvas.select_annotation(None, None)
-        self.inspector_panel.set_reviewed(doc.reviewed)
-        self.statusBar().showMessage(f"{relative_path.as_posix()} ({doc.width}x{doc.height})")
+        self._sync_ui_from_doc()
+        self._update_window_title()
+        self.statusBar().showMessage(
+            f"{relative_path.as_posix()} · {len(doc.annotations)} 个目标 · 编辑后自动保存"
+        )
 
-    def save_current_document(self) -> None:
+    def save_current_document(self, force: bool = False) -> bool:
         self._autosave_timer.stop()
-        if self.workspace is None or self.current_doc is None or not self._dirty:
-            return
+        if self.workspace is None or self.current_doc is None or (not self._dirty and not force):
+            return True
+        if not self.current_doc.annotations and not self.current_doc.empty_preset_id:
+            self.current_doc.empty_preset_id = self.canvas.active_preset_id
         try:
-            self.workspace.save_document(self.current_doc)
+            path = self.workspace.save_document(self.current_doc)
             self._dirty = False
             self.file_panel.refresh_entry(
                 self.current_doc.relative_path, self.workspace.summary_counts()
             )
-            self.statusBar().showMessage(f"已保存 {self.current_doc.relative_path.as_posix()}")
+            self._update_window_title()
+            self.statusBar().showMessage(
+                f"已保存 {len(self.current_doc.annotations)} 个目标 → {path}"
+            )
+            return True
         except Exception as exc:
-            QMessageBox.critical(self, "保存失败", str(exc))
+            QMessageBox.critical(self, "保存失败，当前编辑仍保留在内存", str(exc))
+            return False
 
     # --- Command dispatch & undo/redo ---
 
@@ -269,72 +383,141 @@ class MainWindow(QMainWindow):
         self.undo_stack.push(cmd, self.current_doc)
         self._dirty = True
         self._sync_ui_from_doc()
+        self._update_window_title()
         self._autosave_timer.start()
 
     def undo(self) -> None:
         if self.current_doc is not None and self.undo_stack.undo(self.current_doc):
+            self.canvas.cancel_active_tool()
             self._dirty = True
             self._sync_ui_from_doc()
+            self._update_window_title()
             self._autosave_timer.start()
 
     def redo(self) -> None:
         if self.current_doc is not None and self.undo_stack.redo(self.current_doc):
+            self.canvas.cancel_active_tool()
             self._dirty = True
             self._sync_ui_from_doc()
+            self._update_window_title()
             self._autosave_timer.start()
 
     def _sync_ui_from_doc(self) -> None:
         if self.current_doc is None:
             return
         self.canvas.set_annotations(self.current_doc.annotations)
+        self.inspector_panel.set_targets(self.current_doc.annotations, self.canvas.selected_id)
         self.inspector_panel.set_reviewed(self.current_doc.reviewed)
-        self.inspector_panel.set_annotation(self.canvas.get_annotation(self.canvas.selected_id))
+        ann = self.canvas.get_annotation(self.canvas.selected_id)
+        preset_id = ann.preset_id if ann is not None else self.canvas.active_preset_id
+        self.inspector_panel.set_annotation(ann, self.canvas.get_preset_defaults(preset_id))
 
-    # --- Inspector & toolbar slots ---
+    # --- Toolbar & Inspector slots ---
 
-    def _on_selection_changed(self, ann_id: str | None, _pt_idx: int | None) -> None:
-        self.inspector_panel.set_annotation(self.canvas.get_annotation(ann_id))
+    def _on_canvas_selection_changed(self, ann_id: str | None, _pt_idx: int | None) -> None:
+        if self.current_doc is not None:
+            self.inspector_panel.set_targets(self.current_doc.annotations, ann_id)
+        ann = self.canvas.get_annotation(ann_id)
+        preset_id = ann.preset_id if ann is not None else self.canvas.active_preset_id
+        self.inspector_panel.set_annotation(ann, self.canvas.get_preset_defaults(preset_id))
+
+    def _on_inspector_target_selected(self, ann_id: str | None) -> None:
+        if ann_id != self.canvas.selected_id:
+            self.canvas.select_annotation(ann_id, None)
 
     def _on_preset_changed(self, preset_id: str) -> None:
         self.canvas.cancel_active_tool()
         self.canvas.active_preset_id = preset_id
         self.settings.active_preset_id = preset_id
-        self.settings_service.save(self.settings)
+        if (
+            self.current_doc is not None
+            and not self.current_doc.annotations
+            and not self.current_doc.saved
+        ):
+            self.current_doc.empty_preset_id = preset_id
+        self._sync_preset_ui(preset_id)
+        self._settings_timer.start()
+        self.statusBar().showMessage("已切换新建预设；已有目标保留原格式。按 N 开始标注。")
 
     def _on_box_mode_changed(self, mode: str) -> None:
         self.canvas.cancel_active_tool()
         self.canvas.box_draw_mode = BoxDrawMode(mode)
         self.settings.box_draw_mode = mode
-        self.settings_service.save(self.settings)
+        self._settings_timer.start()
+
+    def _on_exposure_changed(self, ev: float) -> None:
+        clamped = round(clamp_exposure_ev(ev), 1)
+        self.canvas.set_exposure_ev(clamped)
+        self.settings.offline_exposure_ev = clamped
+        self._settings_timer.start()
+        if clamped > 0.0:
+            self.statusBar().showMessage(
+                f"离线曝光：+{clamped:.1f} EV（{exposure_gain(clamped):.1f}×，仅影响画布显示）"
+            )
+        else:
+            self.statusBar().showMessage("离线曝光已归零（原图显示）")
+
+    def _step_exposure(self, delta: float) -> None:
+        target = round(clamp_exposure_ev(self.settings.offline_exposure_ev + delta), 1)
+        if abs(target - self.settings.offline_exposure_ev) < 1e-6:
+            return
+        self.toolbar_panel.set_exposure_ev(target)
+        self._on_exposure_changed(target)
+
+    def _reset_exposure(self) -> None:
+        if self.settings.offline_exposure_ev == 0.0:
+            return
+        self.toolbar_panel.set_exposure_ev(0.0)
+        self._on_exposure_changed(0.0)
 
     def _on_allow_oob_changed(self, allow: bool) -> None:
         self.canvas.allow_out_of_bounds = allow
         self.settings.allow_out_of_bounds = allow
-        self.settings_service.save(self.settings)
+        self._settings_timer.start()
+
+    def _on_show_names_changed(self, show: bool) -> None:
+        self.canvas.set_show_names(show)
+        self.settings.show_names = show
+        self._settings_timer.start()
 
     def _start_new_annotation(self) -> None:
         if self.current_doc is not None:
+            self.canvas.select_annotation(None, None)
             self.canvas.start_creation()
+
+    def _fit_canvas(self) -> None:
+        self.canvas.fit_view()
+
+    def _cancel_tool(self) -> None:
+        self.canvas.cancel_active_tool()
 
     def _on_inspector_color(self, color_id: int) -> None:
         ann = self.canvas.get_annotation(self.canvas.selected_id)
+        preset_id = ann.preset_id if ann is not None else self.canvas.active_preset_id
+        _, cur_cls = self.canvas.get_preset_defaults(preset_id)
+        self.canvas.set_preset_defaults(preset_id, color_id, cur_cls)
         if ann is not None and ann.color_id != color_id:
-            self.canvas.default_color_id = color_id
             self._apply_command(
                 ReplaceAnnotationCommand(
                     before=ann,
-                    after=ann.with_updates(color_id=color_id, source=AnnotationSource.MANUAL),
+                    after=ann.with_updates(
+                        color_id=color_id, source=AnnotationSource.MANUAL, confidence=None
+                    ),
                 )
             )
 
     def _on_inspector_class(self, class_id: int) -> None:
         ann = self.canvas.get_annotation(self.canvas.selected_id)
+        preset_id = ann.preset_id if ann is not None else self.canvas.active_preset_id
+        cur_col, _ = self.canvas.get_preset_defaults(preset_id)
+        self.canvas.set_preset_defaults(preset_id, cur_col, class_id)
         if ann is not None and ann.class_id != class_id:
-            self.canvas.default_class_id = class_id
             self._apply_command(
                 ReplaceAnnotationCommand(
                     before=ann,
-                    after=ann.with_updates(class_id=class_id, source=AnnotationSource.MANUAL),
+                    after=ann.with_updates(
+                        class_id=class_id, source=AnnotationSource.MANUAL, confidence=None
+                    ),
                 )
             )
 
@@ -342,52 +525,71 @@ class MainWindow(QMainWindow):
         ann = self.canvas.get_annotation(self.canvas.selected_id)
         if ann is None:
             return
+        cx, cy = self.canvas.clamp_if_needed((x, y))
         preset = self.presets.get(ann.preset_id)
         if preset.shape_type == ShapeType.BBOX:
             try:
-                pts = move_box_corner(ann.points, idx, (x, y))
+                pts = move_box_corner(ann.points, idx, (cx, cy))
             except ValueError:
+                self._sync_ui_from_doc()
                 return
         else:
             pts_list = list(ann.points)
-            pts_list[idx] = (x, y)
+            pts_list[idx] = (cx, cy)
             pts = tuple(pts_list)
         self._apply_command(
             ReplaceAnnotationCommand(
                 before=ann,
-                after=ann.with_updates(points=pts, source=AnnotationSource.MANUAL),
+                after=ann.with_updates(points=pts, source=AnnotationSource.MANUAL, confidence=None),
             )
         )
 
     def _on_rotate_corners(self) -> None:
         ann = self.canvas.get_annotation(self.canvas.selected_id)
-        if ann is not None:
+        if ann is not None and self.presets.get(ann.preset_id).shape_type == ShapeType.CORNERS:
             self._apply_command(
                 ReplaceAnnotationCommand(
                     before=ann,
-                    after=ann.with_updates(points=rotate_corners_start(ann.points, 1)),
+                    after=ann.with_updates(
+                        points=rotate_corners_start(ann.points, 1),
+                        source=AnnotationSource.MANUAL,
+                        confidence=None,
+                    ),
                 )
             )
 
     def _on_reverse_corners(self) -> None:
         ann = self.canvas.get_annotation(self.canvas.selected_id)
-        if ann is not None:
+        if ann is not None and self.presets.get(ann.preset_id).shape_type == ShapeType.CORNERS:
             self._apply_command(
                 ReplaceAnnotationCommand(
                     before=ann,
-                    after=ann.with_updates(points=reverse_corners_order(ann.points)),
+                    after=ann.with_updates(
+                        points=reverse_corners_order(ann.points),
+                        source=AnnotationSource.MANUAL,
+                        confidence=None,
+                    ),
                 )
             )
+
+    def _clamped_translate(self, ann, dx: float, dy: float):
+        if not self.canvas.allow_out_of_bounds and self.current_doc is not None:
+            orig = ann.points
+            dx = max(
+                -min(p[0] for p in orig), min(self.current_doc.width - max(p[0] for p in orig), dx)
+            )
+            dy = max(
+                -min(p[1] for p in orig), min(self.current_doc.height - max(p[1] for p in orig), dy)
+            )
+        return translate_points(ann.points, dx, dy)
 
     def _on_duplicate_selected(self) -> None:
         ann = self.canvas.get_annotation(self.canvas.selected_id)
         if ann is None:
             return
-        from uuid import uuid4
-
         dup = ann.with_updates(
             id=str(uuid4()),
-            points=translate_points(ann.points, 12.0, 12.0),
+            points=self._clamped_translate(ann, 8.0, 8.0),
             source=AnnotationSource.MANUAL,
             confidence=None,
         )
@@ -404,10 +606,28 @@ class MainWindow(QMainWindow):
                 SetReviewedCommand(checked, empty_preset_id=self.canvas.active_preset_id)
             )
 
-    def _open_export_dialog(self) -> None:
-        if self.workspace is None:
+    def open_config_dialog(self) -> None:
+        if self._is_inferring():
+            self.statusBar().showMessage("请先停止推理，再更改配置。")
             return
-        self.save_current_document()
+        dlg = ConfigDialog(self.settings, self)
+        if dlg.exec() != ConfigDialog.DialogCode.Accepted or dlg.result_settings is None:
+            return
+        self.settings = dlg.result_settings
+        self._apply_custom_presets()
+        self._persist_settings()
+        self.toolbar_panel.refresh_presets(self.settings.active_preset_id)
+        self.toolbar_panel.set_exposure_ev(self.settings.offline_exposure_ev)
+        self.canvas.set_exposure_ev(self.settings.offline_exposure_ev)
+        if self.inference_panel is not None:
+            self.inference_panel.sync_from_settings(self.settings.inference)
+            self.inference_panel.set_provider_status("下次推理将应用新配置")
+        self._sync_ui_from_doc()
+        self.statusBar().showMessage(f"配置已保存到 {self.settings_service.config_path}")
+
+    def _open_export_dialog(self) -> None:
+        if self.workspace is None or not self.save_current_document():
+            return
         dlg = ExportDialog(self.workspace.images_dir.parent, self)
         if dlg.exec() != ExportDialog.DialogCode.Accepted:
             return
@@ -417,7 +637,7 @@ class MainWindow(QMainWindow):
                 self,
                 "导出完成",
                 f"已导出 {result.exported_images} 张图片、{result.exported_annotations} 个目标\n"
-                f"输出目录：{result.output_dir}",
+                f"输出目录：{result.output_dir}\n\n图片未复制，manifest.json 记录源图映射。",
             )
         except Exception as exc:
             QMessageBox.critical(self, "导出失败", str(exc))
@@ -429,16 +649,20 @@ class MainWindow(QMainWindow):
 
     def _on_inference_settings_changed(self, inf_settings: InferenceSettings) -> None:
         self.settings.inference = inf_settings
-        self.settings_service.save(self.settings)
+        self._settings_timer.start()
 
     def run_single_inference(self) -> None:
         if (
             self.autolabel_service is None
             or self.inference_panel is None
             or self.current_doc is None
-            or self._active_worker is not None
+            or self._is_inferring()
         ):
             return
+        if not self.settings.inference.model_path:
+            self.inference_panel._browse_model()
+            if not self.settings.inference.model_path:
+                return
         worker = SingleInferenceWorker(
             service=self.autolabel_service,
             image_path=self.current_doc.image_path,
@@ -450,6 +674,7 @@ class MainWindow(QMainWindow):
         worker.failed.connect(self._on_inference_failed)
         self._active_worker = worker
         self.inference_panel.set_busy(True)
+        self.inference_panel.set_provider_status("正在加载模型…")
         worker.start()
 
     def _on_single_inference_done(self, item: AutoLabelItemResult) -> None:
@@ -457,31 +682,75 @@ class MainWindow(QMainWindow):
         if self.inference_panel is not None:
             self.inference_panel.set_busy(False)
             self.inference_panel.set_provider_status(item.provider)
+        self._commit_single_prediction(item)
+
+    def _commit_single_prediction(self, item: AutoLabelItemResult) -> None:
+        # Flush active numeric editor so async merge never clobbers an unblurred spinbox
+        focused = QApplication.focusWidget()
+        if isinstance(focused, QDoubleSpinBox):
+            focused.interpretText()
+
         if self.current_doc is not None and self.current_doc.relative_path == item.relative_path:
+            if self.canvas.is_dragging_edit:
+                QTimer.singleShot(100, lambda: self._commit_single_prediction(item))
+                return
             if item.annotations:
                 self._apply_command(AppendAnnotationsCommand(list(item.annotations)))
-            self.statusBar().showMessage(f"预标注完成：新增 {len(item.annotations)} 个候选")
+            self.statusBar().showMessage(
+                f"预标注完成：新增 {len(item.annotations)} 个候选（待复核）"
+            )
+        elif self.workspace is not None and item.annotations:
+            # User navigated away during single-image inference: safely append & save to disk
+            try:
+                doc = self.workspace.load_document(
+                    item.relative_path, actual_size=(item.image_width, item.image_height)
+                )
+                doc.annotations.extend(item.annotations)
+                doc.reviewed = False
+                self.workspace.save_document(doc)
+                self.file_panel.refresh_entry(item.relative_path, self.workspace.summary_counts())
+            except Exception as exc:
+                self.statusBar().showMessage(f"后台追加保存失败：{exc}")
 
     def run_batch_inference(self) -> None:
         if (
             self.autolabel_service is None
             or self.inference_panel is None
             or self.workspace is None
-            or self._active_worker is not None
+            or self._is_inferring()
         ):
             return
-        self.save_current_document()
+        if not self.settings.inference.model_path:
+            self.inference_panel._browse_model()
+            if not self.settings.inference.model_path:
+                return
+        if not self.save_current_document():
+            return
+        unsaved = self.workspace.unsaved_entries()
+        if not unsaved:
+            self.statusBar().showMessage("所有图片已有标签；批量推理无需处理。")
+            return
+
+        def should_skip(rel: Path) -> bool:
+            return (
+                self.current_doc is not None
+                and self.current_doc.relative_path == rel
+                and self._dirty
+            )
+
         worker = BatchInferenceWorker(
             service=self.autolabel_service,
             workspace=self.workspace,
             settings=self.settings.inference,
             preset_id=self.canvas.active_preset_id,
+            should_skip_fn=should_skip,
         )
         worker.progress.connect(self._on_batch_progress)
         worker.finished_batch.connect(self._on_batch_done)
         worker.failed.connect(self._on_inference_failed)
         self._active_worker = worker
-        self.inference_panel.set_busy(True, total=len(self.workspace.unsaved_entries()))
+        self.inference_panel.set_busy(True, total=len(unsaved))
+        self.inference_panel.set_provider_status("正在加载模型…")
         worker.start()
 
     def _on_batch_progress(self, done: int, total: int, item: AutoLabelItemResult) -> None:
@@ -491,6 +760,17 @@ class MainWindow(QMainWindow):
                 self.inference_panel.set_provider_status(item.provider)
         if self.workspace is not None:
             self.file_panel.refresh_entry(item.relative_path, self.workspace.summary_counts())
+        if (
+            not item.error
+            and self.current_doc is not None
+            and self.current_doc.relative_path == item.relative_path
+            and not self._dirty
+        ):
+            self.current_doc.annotations = list(item.annotations)
+            self.current_doc.reviewed = False
+            self.current_doc.saved = True
+            self._sync_ui_from_doc()
+        self.statusBar().showMessage(f"推理进度 {done}/{total}；自动结果待复核")
 
     def _on_batch_done(self, summary: AutoLabelBatchSummary) -> None:
         self._active_worker = None
@@ -507,13 +787,15 @@ class MainWindow(QMainWindow):
         self._active_worker = None
         if self.inference_panel is not None:
             self.inference_panel.set_busy(False)
+            self.inference_panel.set_provider_status("加载或推理失败")
         QMessageBox.critical(self, "推理失败", msg)
 
     def _stop_inference(self) -> None:
         if isinstance(self._active_worker, BatchInferenceWorker):
             self._active_worker.request_cancel()
+            self.statusBar().showMessage("将在当前图片推理结束后停止，已保存结果保留。")
 
-    # --- Keyboard nudging & window close safety ---
+    # --- Keyboard nudging & safe close ---
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         if event.key() == Qt.Key.Key_Space and not event.isAutoRepeat():
@@ -537,13 +819,13 @@ class MainWindow(QMainWindow):
                         self.canvas.selected_point_idx, px + dx, py + dy
                     )
                 else:
-                    pts = translate_points(ann.points, dx, dy)
-                    if not self.canvas.allow_out_of_bounds:
-                        pts = clamp_points(pts, self.current_doc.width, self.current_doc.height)
+                    pts = self._clamped_translate(ann, dx, dy)
                     self._apply_command(
                         ReplaceAnnotationCommand(
                             before=ann,
-                            after=ann.with_updates(points=pts, source=AnnotationSource.MANUAL),
+                            after=ann.with_updates(
+                                points=pts, source=AnnotationSource.MANUAL, confidence=None
+                            ),
                         )
                     )
                 return
@@ -556,14 +838,19 @@ class MainWindow(QMainWindow):
         super().keyReleaseEvent(event)
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        if self._active_worker is not None and self._active_worker.isRunning():
+        if self._is_inferring():
             self._stop_inference()
             QMessageBox.information(
                 self, "推理进行中", "已请求停止推理，请等待当前帧结束后再关闭。"
             )
             event.ignore()
             return
-        self.save_current_document()
+        if not self.save_current_document():
+            event.ignore()
+            return
+        if self._settings_timer.isActive():
+            self._settings_timer.stop()
+            self._persist_settings()
         if self._clear_cache is not None:
             self._clear_cache()
         event.accept()

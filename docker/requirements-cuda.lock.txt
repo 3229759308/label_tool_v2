@@ -1,0 +1,5 @@
+# Local Linux NVIDIA CUDA GPU runtime (used when building with ENABLE_CUDA=1).
+# Replaces CPU-only onnxruntime in docker/requirements-full.lock.txt; not used in release packaging.
+openvino==2025.2.0
+onnxruntime-gpu[cuda,cudnn]==1.21.1
+onnx==1.17.0

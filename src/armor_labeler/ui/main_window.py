@@ -5,14 +5,18 @@ from __future__ import annotations
 from pathlib import Path
 from uuid import uuid4
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QAction, QCloseEvent, QKeyEvent, QKeySequence
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
     QApplication,
+    QComboBox,
     QDoubleSpinBox,
     QFileDialog,
+    QLineEdit,
     QMainWindow,
     QMessageBox,
+    QPlainTextEdit,
     QScrollArea,
     QSplitter,
     QToolBar,
@@ -24,13 +28,14 @@ from ..application.autolabel_service import (
     AutoLabelBatchSummary,
     AutoLabelItemResult,
     AutoLabelService,
+    merge_single_predictions,
 )
 from ..application.commands import (
     AddAnnotationCommand,
-    AppendAnnotationsCommand,
     Command,
     DeleteAnnotationCommand,
     ReplaceAnnotationCommand,
+    ReplaceDocumentAnnotationsCommand,
     SetReviewedCommand,
     UndoStack,
 )
@@ -40,6 +45,7 @@ from ..application.workspace_service import WorkspaceService, default_labels_dir
 from ..capabilities import AppCapabilities
 from ..domain.exposure import EXPOSURE_EV_STEP, clamp_exposure_ev, exposure_gain
 from ..domain.geometry import (
+    auto_order_corners,
     move_box_corner,
     reverse_corners_order,
     rotate_corners_start,
@@ -148,6 +154,9 @@ class MainWindow(QMainWindow):
         self.toolbar_panel.preset_changed.connect(self._on_preset_changed)
         self.toolbar_panel.box_mode_changed.connect(self._on_box_mode_changed)
         self.toolbar_panel.exposure_changed.connect(self._on_exposure_changed)
+        self.toolbar_panel.exposure_highlight_protect_changed.connect(
+            self._on_exposure_highlight_protect_changed
+        )
         format_tb.addWidget(self.toolbar_panel)
         self.addToolBar(format_tb)
 
@@ -159,12 +168,15 @@ class MainWindow(QMainWindow):
         self.file_panel = FileListPanel()
         self.file_panel.image_selected.connect(self._on_select_image)
         self.file_panel.change_labels_dir_clicked.connect(self.choose_labels_dialog)
+        self.file_panel.list_view.installEventFilter(self)
 
         # Center: Canvas Widget
         self.canvas = CanvasWidget(self.presets)
         self.canvas.command_requested.connect(self._apply_command)
         self.canvas.selection_changed.connect(self._on_canvas_selection_changed)
         self.canvas.status_changed.connect(self.statusBar().showMessage)
+        self.canvas.loupe_zoom_changed.connect(self._on_loupe_zoom_changed)
+        self.canvas.installEventFilter(self)
 
         # Right Scrollable Sidebar: Inspector + Optional Full-tier Inference Panel
         right_scroll = QScrollArea()
@@ -181,11 +193,14 @@ class MainWindow(QMainWindow):
         self.inspector_panel.point_edited.connect(self._on_inspector_point_edited)
         self.inspector_panel.rotate_start_clicked.connect(self._on_rotate_corners)
         self.inspector_panel.reverse_order_clicked.connect(self._on_reverse_corners)
+        self.inspector_panel.auto_order_clicked.connect(self._on_auto_order_corners)
         self.inspector_panel.duplicate_clicked.connect(self._on_duplicate_selected)
         self.inspector_panel.delete_clicked.connect(self._on_delete_selected)
         self.inspector_panel.allow_oob_toggled.connect(self._on_allow_oob_changed)
         self.inspector_panel.show_names_toggled.connect(self._on_show_names_changed)
+        self.inspector_panel.show_loupe_toggled.connect(self._on_show_loupe_changed)
         self.inspector_panel.reviewed_toggled.connect(self._on_reviewed_toggled)
+        self.inspector_panel.targets_list.installEventFilter(self)
         right_layout.addWidget(self.inspector_panel)
 
         self.inference_panel: InferencePanel | None = None
@@ -228,14 +243,19 @@ class MainWindow(QMainWindow):
         self.toolbar_panel.set_preset(pid)
         self.toolbar_panel.set_box_mode(self.settings.box_draw_mode)
         self.toolbar_panel.set_exposure_ev(self.settings.offline_exposure_ev)
+        self.toolbar_panel.set_exposure_highlight_protect(self.settings.exposure_highlight_protect)
         self.canvas.active_preset_id = pid
         self.canvas.box_draw_mode = BoxDrawMode(self.settings.box_draw_mode)
         self.canvas.allow_out_of_bounds = self.settings.allow_out_of_bounds
         self.canvas.set_show_names(self.settings.show_names)
+        self.canvas.set_show_loupe(self.settings.show_loupe)
+        self.canvas.set_loupe_zoom(self.settings.loupe_zoom)
+        self.canvas.set_exposure_highlight_protect(self.settings.exposure_highlight_protect)
         self.canvas.set_exposure_ev(self.settings.offline_exposure_ev)
         self.inspector_panel.set_options(
             allow_oob=self.settings.allow_out_of_bounds,
             show_names=self.settings.show_names,
+            show_loupe=self.settings.show_loupe,
         )
         self._sync_preset_ui(pid)
 
@@ -466,11 +486,20 @@ class MainWindow(QMainWindow):
         self.settings.offline_exposure_ev = clamped
         self._settings_timer.start()
         if clamped > 0.0:
+            mode = "高光保护" if self.settings.exposure_highlight_protect else "线性"
             self.statusBar().showMessage(
-                f"离线曝光：+{clamped:.1f} EV（{exposure_gain(clamped):.1f}×，仅影响画布显示）"
+                f"离线曝光：+{clamped:.1f} EV（{exposure_gain(clamped):.1f}× · {mode}，仅影响画布显示）"
             )
         else:
             self.statusBar().showMessage("离线曝光已归零（原图显示）")
+
+    def _on_exposure_highlight_protect_changed(self, enabled: bool) -> None:
+        flag = bool(enabled)
+        self.canvas.set_exposure_highlight_protect(flag)
+        self.settings.exposure_highlight_protect = flag
+        self._settings_timer.start()
+        mode = "高光保护（灯条防过曝）" if flag else "纯线性增益"
+        self.statusBar().showMessage(f"离线曝光曲线已切换为：{mode}")
 
     def _step_exposure(self, delta: float) -> None:
         target = round(clamp_exposure_ev(self.settings.offline_exposure_ev + delta), 1)
@@ -494,6 +523,23 @@ class MainWindow(QMainWindow):
         self.canvas.set_show_names(show)
         self.settings.show_names = show
         self._settings_timer.start()
+
+    def _on_show_loupe_changed(self, show: bool) -> None:
+        self.canvas.set_show_loupe(show)
+        self.settings.show_loupe = bool(show)
+        self._settings_timer.start()
+        self.statusBar().showMessage(
+            "光标放大镜与十字准星已开启（按住 Shift 精细 1:1 瞄准，Ctrl+滚轮调倍率）"
+            if show
+            else "光标放大镜与十字准星已关闭"
+        )
+
+    def _on_loupe_zoom_changed(self, zoom: float) -> None:
+        self.settings.loupe_zoom = float(zoom)
+        self._settings_timer.start()
+        self.statusBar().showMessage(
+            f"放大镜基础倍率：{zoom:.0f}×（当前等效 {self.canvas.effective_loupe_zoom:.0f}×，按住 Shift 精细 1:1 瞄准）"
+        )
 
     def _start_new_annotation(self) -> None:
         if self.current_doc is not None:
@@ -587,6 +633,26 @@ class MainWindow(QMainWindow):
                 )
             )
 
+    def _on_auto_order_corners(self) -> None:
+        ann = self.canvas.get_annotation(self.canvas.selected_id)
+        if ann is None or self.presets.get(ann.preset_id).shape_type != ShapeType.CORNERS:
+            return
+        ordered = auto_order_corners(ann.points)
+        if ordered == ann.points:
+            self.statusBar().showMessage("当前角点已是标准 LT→LB→RB→RT 顺序。")
+            return
+        self._apply_command(
+            ReplaceAnnotationCommand(
+                before=ann,
+                after=ann.with_updates(
+                    points=ordered,
+                    source=AnnotationSource.MANUAL,
+                    confidence=None,
+                ),
+            )
+        )
+        self.statusBar().showMessage("已自动重排角点为标准 LT→LB→RB→RT 顺序。")
+
     def _clamped_translate(self, ann, dx: float, dy: float):
         if not self.canvas.allow_out_of_bounds and self.current_doc is not None:
             orig = ann.points
@@ -633,7 +699,16 @@ class MainWindow(QMainWindow):
         self._persist_settings()
         self.toolbar_panel.refresh_presets(self.settings.active_preset_id)
         self.toolbar_panel.set_exposure_ev(self.settings.offline_exposure_ev)
+        self.toolbar_panel.set_exposure_highlight_protect(self.settings.exposure_highlight_protect)
+        self.canvas.set_exposure_highlight_protect(self.settings.exposure_highlight_protect)
         self.canvas.set_exposure_ev(self.settings.offline_exposure_ev)
+        self.canvas.set_show_loupe(self.settings.show_loupe)
+        self.canvas.set_loupe_zoom(self.settings.loupe_zoom)
+        self.inspector_panel.set_options(
+            allow_oob=self.settings.allow_out_of_bounds,
+            show_names=self.settings.show_names,
+            show_loupe=self.settings.show_loupe,
+        )
         if self.inference_panel is not None:
             self.inference_panel.sync_from_settings(self.settings.inference)
             self.inference_panel.set_provider_status("下次推理将应用新配置")
@@ -713,27 +788,54 @@ class MainWindow(QMainWindow):
         if isinstance(focused, QDoubleSpinBox):
             focused.interpretText()
 
+        mode = self.settings.inference.single_infer_mode
+        iou_thresh = self.settings.inference.iou
+
         if self.current_doc is not None and self.current_doc.relative_path == item.relative_path:
             if self.canvas.is_dragging_edit:
                 QTimer.singleShot(100, lambda: self._commit_single_prediction(item))
                 return
-            if item.annotations:
-                self._apply_command(AppendAnnotationsCommand(list(item.annotations)))
-            self.statusBar().showMessage(
-                f"预标注完成：新增 {len(item.annotations)} 个候选（待复核）"
+            merge = merge_single_predictions(
+                self.current_doc.annotations,
+                item.annotations,
+                mode=mode,
+                iou_threshold=iou_thresh,
             )
-        elif self.workspace is not None and item.annotations:
-            # User navigated away during single-image inference: safely append & save to disk
+            if merge.changed:
+                self._apply_command(
+                    ReplaceDocumentAnnotationsCommand(
+                        before=list(self.current_doc.annotations),
+                        after=list(merge.merged),
+                    )
+                )
+            parts: list[str] = []
+            if merge.replaced_model:
+                parts.append(f"替换 {merge.replaced_model} 个旧预测")
+            parts.append(f"新增 {merge.added} 个")
+            if merge.skipped_duplicates:
+                parts.append(f"去重跳过 {merge.skipped_duplicates} 个")
+            suffix = "（待复核）" if merge.changed else "（无变更）"
+            self.statusBar().showMessage(f"预标注完成：{'、'.join(parts)}{suffix}")
+        elif self.workspace is not None:
+            # User navigated away during single-image inference: safely merge & save to disk
             try:
                 doc = self.workspace.load_document(
                     item.relative_path, actual_size=(item.image_width, item.image_height)
                 )
-                doc.annotations.extend(item.annotations)
+                merge = merge_single_predictions(
+                    doc.annotations,
+                    item.annotations,
+                    mode=mode,
+                    iou_threshold=iou_thresh,
+                )
+                if not merge.changed:
+                    return
+                doc.annotations = list(merge.merged)
                 doc.reviewed = False
                 self.workspace.save_document(doc)
                 self.file_panel.refresh_entry(item.relative_path, self.workspace.summary_counts())
             except Exception as exc:
-                self.statusBar().showMessage(f"后台追加保存失败：{exc}")
+                self.statusBar().showMessage(f"后台合并保存失败：{exc}")
 
     def run_batch_inference(self) -> None:
         if (
@@ -818,12 +920,164 @@ class MainWindow(QMainWindow):
             self._active_worker.request_cancel()
             self.statusBar().showMessage("将在当前图片推理结束后停止，已保存结果保留。")
 
-    # --- Keyboard nudging & safe close ---
+    # --- Keyboard workflow, nudging & safe close ---
+
+    @staticmethod
+    def _is_text_input_focused() -> bool:
+        focused = QApplication.focusWidget()
+        return isinstance(focused, QLineEdit | QAbstractSpinBox | QPlainTextEdit | QComboBox)
+
+    def _active_target_preset(self):
+        ann = self.canvas.get_annotation(self.canvas.selected_id)
+        preset_id = ann.preset_id if ann is not None else self.canvas.active_preset_id
+        return ann, self.presets.get(preset_id)
+
+    def _quick_select_class(self, class_id: int) -> bool:
+        ann, preset = self._active_target_preset()
+        if preset.shape_type != ShapeType.CORNERS or not (0 <= class_id < preset.num_classes):
+            return False
+        self._on_inspector_class(class_id)
+        if ann is None:
+            self.inspector_panel.set_annotation(
+                None, self.canvas.get_preset_defaults(preset.preset_id)
+            )
+        scope = "当前目标" if ann is not None else "新建默认"
+        self.statusBar().showMessage(
+            f"{scope}类别已切换：{class_id} · {preset.class_names[class_id]}"
+        )
+        return True
+
+    def _quick_select_color(self, color_id: int) -> bool:
+        ann, preset = self._active_target_preset()
+        if not preset.has_selectable_color or not (0 <= color_id < preset.num_colors):
+            return False
+        self._on_inspector_color(color_id)
+        if ann is None:
+            self.inspector_panel.set_annotation(
+                None, self.canvas.get_preset_defaults(preset.preset_id)
+            )
+        scope = "当前目标" if ann is not None else "新建默认"
+        self.statusBar().showMessage(
+            f"{scope}颜色已切换：{color_id} · {preset.color_names[color_id]}"
+        )
+        return True
+
+    def _cycle_color(self) -> bool:
+        ann, preset = self._active_target_preset()
+        if not preset.has_selectable_color:
+            return False
+        cur_col = (
+            ann.color_id
+            if ann is not None
+            else self.canvas.get_preset_defaults(preset.preset_id)[0]
+        )
+        return self._quick_select_color((cur_col + 1) % preset.num_colors)
+
+    def _cycle_selected_target(self) -> None:
+        if self.current_doc is None or not self.current_doc.annotations:
+            return
+        anns = self.current_doc.annotations
+        if self.canvas.selected_id is None:
+            nxt_idx = 0
+        else:
+            cur_idx = next((i for i, a in enumerate(anns) if a.id == self.canvas.selected_id), -1)
+            nxt_idx = (cur_idx + 1) % len(anns)
+        self.canvas.select_annotation(anns[nxt_idx].id, None)
+
+    def _toggle_loupe(self) -> None:
+        new_state = not self.settings.show_loupe
+        self.inspector_panel.show_loupe_cb.setChecked(new_state)
+
+    def _review_and_next_unreviewed(self) -> None:
+        if self.workspace is None or self.current_doc is None:
+            return
+        if self.canvas.is_creating:
+            return
+        current_rel = self.current_doc.relative_path
+        if not self.current_doc.reviewed:
+            self._apply_command(
+                SetReviewedCommand(True, empty_preset_id=self.canvas.active_preset_id)
+            )
+        if not self.save_current_document(force=True):
+            return
+        nxt = self.file_panel.select_next_unreviewed(current_rel)
+        if nxt is not None:
+            self.statusBar().showMessage(f"已复核并跳转至下一张未复核：{nxt.as_posix()}")
+        else:
+            self.statusBar().showMessage("已复核；当前列表所有图片均已复核！")
+
+    def eventFilter(self, watched, event: QEvent) -> bool:
+        if (
+            watched is self.canvas
+            and event.type() == QEvent.Type.KeyPress
+            and isinstance(event, QKeyEvent)
+            and event.key() == Qt.Key.Key_Tab
+            and event.modifiers() == Qt.KeyboardModifier.NoModifier
+            and not self.canvas.is_creating
+            and self.current_doc is not None
+            and self.current_doc.annotations
+        ):
+            self._cycle_selected_target()
+            return True
+        if (
+            watched in (self.file_panel.list_view, self.inspector_panel.targets_list)
+            and event.type() == QEvent.Type.KeyPress
+            and isinstance(event, QKeyEvent)
+            and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+            and event.modifiers() == Qt.KeyboardModifier.NoModifier
+        ):
+            self._review_and_next_unreviewed()
+            return True
+        return super().eventFilter(watched, event)
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         if event.key() == Qt.Key.Key_Space and not event.isAutoRepeat():
             self.canvas.set_space_pan(True)
             return
+
+        if event.key() == Qt.Key.Key_Alt and not event.isAutoRepeat():
+            self.canvas.set_loupe_raw_preview(True)
+            return
+
+        if event.key() == Qt.Key.Key_Shift and not event.isAutoRepeat():
+            self.canvas.set_precision_aim(True)
+            return
+
+        if (
+            not self._is_text_input_focused()
+            and event.modifiers() == Qt.KeyboardModifier.NoModifier
+        ):
+            key = event.key()
+            if Qt.Key.Key_1 <= key <= Qt.Key.Key_9:
+                if self._quick_select_class(key - Qt.Key.Key_1):
+                    return
+            elif key == Qt.Key.Key_0:
+                if self._quick_select_class(9):
+                    return
+            elif key == Qt.Key.Key_B:
+                if self._quick_select_color(0):
+                    return
+            elif key == Qt.Key.Key_R:
+                if self._quick_select_color(1):
+                    return
+            elif key == Qt.Key.Key_G:
+                if self._quick_select_color(2):
+                    return
+            elif key == Qt.Key.Key_C:
+                if self._cycle_color():
+                    return
+            elif key == Qt.Key.Key_O:
+                self._on_auto_order_corners()
+                return
+            elif key == Qt.Key.Key_L:
+                self._toggle_loupe()
+                return
+            elif key == Qt.Key.Key_Tab:
+                self._cycle_selected_target()
+                return
+            elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                self._review_and_next_unreviewed()
+                return
 
         delta_map = {
             Qt.Key.Key_Left: (-1.0, 0.0),
@@ -857,6 +1111,12 @@ class MainWindow(QMainWindow):
     def keyReleaseEvent(self, event: QKeyEvent) -> None:
         if event.key() == Qt.Key.Key_Space and not event.isAutoRepeat():
             self.canvas.set_space_pan(False)
+            return
+        if event.key() == Qt.Key.Key_Alt and not event.isAutoRepeat():
+            self.canvas.set_loupe_raw_preview(False)
+            return
+        if event.key() == Qt.Key.Key_Shift and not event.isAutoRepeat():
+            self.canvas.set_precision_aim(False)
             return
         super().keyReleaseEvent(event)
 

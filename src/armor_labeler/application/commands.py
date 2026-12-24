@@ -67,6 +67,26 @@ class AppendAnnotationsCommand(Command):
         doc.reviewed = self._prev_reviewed
 
 
+class ReplaceDocumentAnnotationsCommand(Command):
+    """Atomically replace a document's annotation list (e.g. deduped / replaced model predictions)."""
+
+    description = "Merge predictions"
+
+    def __init__(self, before: list[Annotation], after: list[Annotation]):
+        self.before = list(before)
+        self.after = list(after)
+        self._prev_reviewed: bool = False
+
+    def execute(self, doc: ImageDocument) -> None:
+        self._prev_reviewed = doc.reviewed
+        doc.annotations = list(self.after)
+        doc.reviewed = False
+
+    def undo(self, doc: ImageDocument) -> None:
+        doc.annotations = list(self.before)
+        doc.reviewed = self._prev_reviewed
+
+
 class DeleteAnnotationCommand(Command):
     description = "Delete annotation"
 

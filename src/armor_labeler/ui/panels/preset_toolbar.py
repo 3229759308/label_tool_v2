@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDoubleSpinBox,
     QFrame,
@@ -25,9 +26,10 @@ from ...domain.presets import PresetRegistry, ShapeType
 
 _EXPOSURE_SLIDER_SCALE = 10  # 0.1 EV per slider tick
 _EXPOSURE_TOOLTIP = (
-    "离线曝光预览增强（0.0 ~ 6.0 EV，线性增益 2^EV，日常暗图推荐 2.0 ~ 4.0 EV）。\n"
+    "离线曝光预览增强（0.0 ~ 6.0 EV，日常暗图推荐 2.0 ~ 4.0 EV）。\n"
+    "开启“高光保护”时暗部装甲板数字按 2^EV 提亮，高亮灯条柔和压缩避免泛白变粗。\n"
     "仅改变画布显示亮度，不修改原图文件，也不影响自动预标注输入。\n"
-    "快捷键：[ 降低 0.5 EV · ] 提高 0.5 EV · Ctrl+0 归零"
+    "快捷键：[ 降低 0.5 EV · ] 提高 0.5 EV · Ctrl+0 归零 · 按住 Alt 在放大镜中查看原图亮度"
 )
 
 
@@ -37,6 +39,7 @@ class PresetToolbar(QWidget):
     preset_changed = Signal(str)
     box_mode_changed = Signal(str)
     exposure_changed = Signal(float)
+    exposure_highlight_protect_changed = Signal(bool)
 
     def __init__(self, presets: PresetRegistry, parent: QWidget | None = None):
         super().__init__(parent)
@@ -97,6 +100,14 @@ class PresetToolbar(QWidget):
         )
         self.exposure_gain_label.setToolTip(_EXPOSURE_TOOLTIP)
 
+        self.exposure_protect_cb = QCheckBox("高光保护")
+        self.exposure_protect_cb.setObjectName("offline_exposure_highlight_protect")
+        self.exposure_protect_cb.setChecked(True)
+        self.exposure_protect_cb.setToolTip(
+            "暗部数字线性提亮，高亮灯条柔和压缩防止过曝泛白（取消勾选则退回纯线性截断）"
+        )
+        self.exposure_protect_cb.toggled.connect(self._on_exposure_protect_toggled)
+
         self.exposure_reset_btn = QPushButton("归零")
         self.exposure_reset_btn.setObjectName("offline_exposure_reset")
         self.exposure_reset_btn.setToolTip("重置离线曝光为 +0.0 EV (Ctrl+0)")
@@ -116,6 +127,7 @@ class PresetToolbar(QWidget):
         layout.addWidget(self.exposure_slider)
         layout.addWidget(self.exposure_spin)
         layout.addWidget(self.exposure_gain_label)
+        layout.addWidget(self.exposure_protect_cb)
         layout.addWidget(self.exposure_reset_btn)
         layout.addStretch(1)
 
@@ -156,6 +168,15 @@ class PresetToolbar(QWidget):
         self.exposure_spin.setValue(clamped)
         self._update_exposure_readout(clamped)
         self._updating_exposure = False
+
+    def set_exposure_highlight_protect(self, enabled: bool) -> None:
+        self._updating_exposure = True
+        self.exposure_protect_cb.setChecked(bool(enabled))
+        self._updating_exposure = False
+
+    def _on_exposure_protect_toggled(self, checked: bool) -> None:
+        if not self._updating_exposure:
+            self.exposure_highlight_protect_changed.emit(bool(checked))
 
     def _update_exposure_readout(self, ev: float) -> None:
         gain = exposure_gain(ev)

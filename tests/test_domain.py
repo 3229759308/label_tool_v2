@@ -13,16 +13,21 @@ from armor_labeler.domain import (
     PresetSpec,
     ShapeType,
     apply_offline_exposure,
+    auto_order_corners,
     box_points,
+    build_exposure_lut,
     clamp_exposure_ev,
     exposure_gain,
     has_out_of_bounds_points,
     is_axis_aligned_box,
+    is_canonical_corner_order,
+    is_quad_self_intersecting,
     move_box_corner,
     point_in_polygon,
     reverse_corners_order,
     rotate_corners_start,
     validate_exposure_ev,
+    validate_quad_geometry,
 )
 from armor_labeler.infrastructure.platform.paths import bundled_configs_dir
 
@@ -116,3 +121,55 @@ def test_offline_exposure_gain_non_destructive_and_bounds():
             validate_exposure_ev(bad)
     with pytest.raises(ValueError, match="uint8"):
         apply_offline_exposure(src.astype(np.float32), 1.0)
+
+
+def test_offline_exposure_highlight_protection_preserves_lightbars_while_lifting_shadows():
+    lut = build_exposure_lut(3.0, highlight_protect=True)
+    assert lut.shape == (256,)
+    assert lut.dtype == np.uint8
+    assert int(lut[0]) == 0
+    assert int(lut[255]) == 255
+    # Strictly non-decreasing across the full tone curve
+    assert np.all(np.diff(lut.astype(np.int32)) >= 0)
+    # Dark shadow pixel below knee retains full 8x linear boost
+    assert int(lut[10]) == 80
+    # Bright lightbar halo & core remain separated instead of clipping flat to 255
+    assert int(lut[60]) < int(lut[128]) < int(lut[255]) == 255
+
+    src = np.array([[[10, 60, 128], [0, 180, 255]]], dtype=np.uint8)
+    src_copy = src.copy()
+    protected = apply_offline_exposure(src, 3.0, highlight_protect=True)
+    assert int(protected[0, 0, 0]) == 80
+    assert int(protected[0, 0, 1]) < 255
+    assert int(protected[0, 1, 2]) == 255
+    assert np.array_equal(src, src_copy)
+
+
+def test_quad_self_intersection_order_validation_and_auto_reorder():
+    canonical = ((20.0, 10.0), (20.0, 90.0), (120.0, 90.0), (120.0, 10.0))
+    assert not is_quad_self_intersecting(canonical)
+    assert is_canonical_corner_order(canonical)
+    assert validate_quad_geometry(canonical) == ()
+
+    # Tilted armor (~35 deg) remains canonical without false warning
+    tilted = ((86.0, 81.0), (75.0, 97.0), (114.0, 119.0), (125.0, 103.0))
+    assert is_canonical_corner_order(tilted)
+    assert auto_order_corners(tilted) == tilted
+
+    # Self-intersecting bowtie (LT -> RB -> LB -> RT)
+    bowtie = (canonical[0], canonical[2], canonical[1], canonical[3])
+    assert is_quad_self_intersecting(bowtie)
+    assert "self_intersecting" in validate_quad_geometry(bowtie)
+    assert auto_order_corners(bowtie) == canonical
+
+    # Clockwise-reversed quad (LT -> RT -> RB -> LB) and start-rotated quad (LB -> RB -> RT -> LT)
+    clockwise = reverse_corners_order(canonical)
+    shifted = rotate_corners_start(canonical, 1)
+    assert validate_quad_geometry(clockwise) == ("wrong_order",)
+    assert validate_quad_geometry(shifted) == ("wrong_order",)
+    assert auto_order_corners(clockwise) == canonical
+    assert auto_order_corners(shifted) == canonical
+
+    # Collapsed vertices flagged as degenerate
+    collapsed = ((10.0, 10.0), (10.0, 10.0), (50.0, 50.0), (50.0, 10.0))
+    assert "degenerate" in validate_quad_geometry(collapsed)

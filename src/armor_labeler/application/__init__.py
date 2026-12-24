@@ -1,12 +1,19 @@
 """Application layer: pure-Python use cases, Command undo stack, and orchestration."""
 
-from .autolabel_service import AutoLabelBatchSummary, AutoLabelItemResult, AutoLabelService
+from .autolabel_service import (
+    AutoLabelBatchSummary,
+    AutoLabelItemResult,
+    AutoLabelService,
+    MergePredictionResult,
+    merge_single_predictions,
+)
 from .commands import (
     AddAnnotationCommand,
     AppendAnnotationsCommand,
     Command,
     DeleteAnnotationCommand,
     ReplaceAnnotationCommand,
+    ReplaceDocumentAnnotationsCommand,
     SetReviewedCommand,
     UndoStack,
 )
@@ -27,9 +34,12 @@ __all__ = [
     "ExportService",
     "ImageEntry",
     "InferenceSettings",
+    "MergePredictionResult",
     "ReplaceAnnotationCommand",
+    "ReplaceDocumentAnnotationsCommand",
     "SetReviewedCommand",
     "SettingsService",
     "UndoStack",
     "WorkspaceService",
+    "merge_single_predictions",
 ]

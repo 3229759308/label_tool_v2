@@ -9,7 +9,7 @@ from typing import Any
 
 from ..domain.exposure import validate_exposure_ev
 from ..domain.models import BoxDrawMode
-from ..domain.validators import validate_int, validate_probability
+from ..domain.validators import validate_finite_float, validate_int, validate_probability
 
 
 @dataclass(slots=True)
@@ -30,6 +30,7 @@ class InferenceSettings:
     normalize: bool = True
     scores_are_logits: bool = False
     score_mode: str = "product"  # product | min | class | color
+    single_infer_mode: str = "dedup_append"  # dedup_append | replace_model
     providers: list[str] = field(
         default_factory=lambda: [
             "CUDAExecutionProvider",
@@ -57,6 +58,8 @@ class InferenceSettings:
             raise ValueError("inference.output_coordinates 必须为 input 或 original")
         if self.score_mode not in ("product", "min", "class", "cls", "color"):
             raise ValueError("inference.score_mode 必须为 product、min、class 或 color")
+        if self.single_infer_mode not in ("dedup_append", "replace_model"):
+            raise ValueError("inference.single_infer_mode 必须为 dedup_append 或 replace_model")
         validate_int(self.cpu_threads, "inference.cpu_threads", 1)
         if (
             not isinstance(self.providers, list)
@@ -75,7 +78,10 @@ class AppSettings:
     box_draw_mode: str = BoxDrawMode.TWO_CLICKS.value
     allow_out_of_bounds: bool = True
     show_names: bool = True
+    show_loupe: bool = True
+    loupe_zoom: float = 10.0
     offline_exposure_ev: float = 0.0
+    exposure_highlight_protect: bool = True
     autosave_ms: int = 900
     last_images_dir: str = ""
     last_labels_dir: str = ""
@@ -88,6 +94,10 @@ class AppSettings:
         self.offline_exposure_ev = validate_exposure_ev(
             self.offline_exposure_ev, "offline_exposure_ev"
         )
+        loupe_z = validate_finite_float(self.loupe_zoom, "loupe_zoom")
+        if not (4.0 <= loupe_z <= 32.0):
+            raise ValueError(f"loupe_zoom 必须在 4.0 ~ 32.0 之间，当前为 {loupe_z}")
+        self.loupe_zoom = loupe_z
         validate_int(self.autosave_ms, "autosave_ms", 100)
         self.inference.validate()
 
@@ -142,9 +152,12 @@ class AppSettings:
             box_draw_mode=str(box_mode),
             allow_out_of_bounds=bool(data.get("allow_out_of_bounds", True)),
             show_names=bool(data.get("show_names", True)),
+            show_loupe=bool(data.get("show_loupe", True)),
+            loupe_zoom=float(data.get("loupe_zoom", 10.0)),
             offline_exposure_ev=validate_exposure_ev(
                 data.get("offline_exposure_ev", 0.0), "offline_exposure_ev"
             ),
+            exposure_highlight_protect=bool(data.get("exposure_highlight_protect", True)),
             autosave_ms=int(data.get("autosave_ms", 900)),
             last_images_dir=str(data.get("last_images_dir", "")),
             last_labels_dir=str(data.get("last_labels_dir", "")),

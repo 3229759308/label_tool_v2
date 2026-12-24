@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ...domain.geometry import validate_quad_geometry
 from ...domain.models import Annotation
 from ...domain.presets import PresetRegistry, ShapeType
 from ..theme import annotation_color
@@ -34,10 +35,12 @@ class InspectorPanel(QWidget):
     point_edited = Signal(int, float, float)  # (corner_idx, x, y)
     rotate_start_clicked = Signal()
     reverse_order_clicked = Signal()
+    auto_order_clicked = Signal()
     duplicate_clicked = Signal()
     delete_clicked = Signal()
     allow_oob_toggled = Signal(bool)
     show_names_toggled = Signal(bool)
+    show_loupe_toggled = Signal(bool)
     reviewed_toggled = Signal(bool)
 
     def __init__(self, presets: PresetRegistry, parent: QWidget | None = None):
@@ -71,6 +74,15 @@ class InspectorPanel(QWidget):
         self.details_label.setWordWrap(True)
         layout.addWidget(self.details_label)
 
+        self.geometry_warning_label = QLabel()
+        self.geometry_warning_label.setWordWrap(True)
+        self.geometry_warning_label.setStyleSheet(
+            "color: #ffb4b4; padding: 6px 8px; background: #471c20; "
+            "border: 1px solid #d94854; border-radius: 4px; font-weight: 600;"
+        )
+        self.geometry_warning_label.setVisible(False)
+        layout.addWidget(self.geometry_warning_label)
+
         self.coord_table = QTableWidget(4, 2)
         self.coord_table.setHorizontalHeaderLabels(["X / px", "Y / px"])
         self.coord_table.setVerticalHeaderLabels(["0 LT", "1 LB", "2 RB", "3 RT"])
@@ -97,8 +109,12 @@ class InspectorPanel(QWidget):
         self.rotate_btn.clicked.connect(self.rotate_start_clicked.emit)
         self.reverse_btn = QPushButton("反转点序")
         self.reverse_btn.clicked.connect(self.reverse_order_clicked.emit)
+        self.auto_order_btn = QPushButton("自动重排 [O]")
+        self.auto_order_btn.setToolTip("按几何位置一键修正为标准 LT→LB→RB→RT 点序 (快捷键 O)")
+        self.auto_order_btn.clicked.connect(self.auto_order_clicked.emit)
         order_row.addWidget(self.rotate_btn)
         order_row.addWidget(self.reverse_btn)
+        order_row.addWidget(self.auto_order_btn)
         layout.addLayout(order_row)
 
         action_row = QHBoxLayout()
@@ -119,6 +135,17 @@ class InspectorPanel(QWidget):
         self.show_names_cb.setChecked(True)
         self.show_names_cb.toggled.connect(self._on_show_names_toggled)
         layout.addWidget(self.show_names_cb)
+
+        self.show_loupe_cb = QCheckBox("放大镜与十字准星 [L]")
+        self.show_loupe_cb.setChecked(True)
+        self.show_loupe_cb.setToolTip(
+            "新建或拖拽角点时显示全屏十字准星与自适应放大镜（默认 10×，至少为画布 3×）；\n"
+            "• 按住 Shift：狙击降速，放大镜内 1:1 像素手感精细瞄准\n"
+            "• Ctrl+滚轮：自由调节放大镜倍率（4× ~ 32×）\n"
+            "• 按住 Alt：曝光增强时临时查看原图亮度"
+        )
+        self.show_loupe_cb.toggled.connect(self._on_show_loupe_toggled)
+        layout.addWidget(self.show_loupe_cb)
 
         self.reviewed_cb = QCheckBox("当前图片已复核（含确认无目标）")
         self.reviewed_cb.toggled.connect(self._on_reviewed_toggled)
@@ -151,7 +178,12 @@ class InspectorPanel(QWidget):
             if not parts:
                 parts.append(preset.color_names[0])
             shape_tag = "方框" if preset.shape_type == ShapeType.BBOX else "角点"
-            item = QListWidgetItem(f"{i + 1} · {' / '.join(parts)} · {shape_tag}")
+            warn_prefix = (
+                "⚠ "
+                if preset.shape_type == ShapeType.CORNERS and validate_quad_geometry(ann.points)
+                else ""
+            )
+            item = QListWidgetItem(f"{warn_prefix}{i + 1} · {' / '.join(parts)} · {shape_tag}")
             item.setData(Qt.ItemDataRole.UserRole, ann.id)
             item.setForeground(annotation_color(ann.color_id, ann.preset_id))
             self.targets_list.addItem(item)
@@ -180,10 +212,11 @@ class InspectorPanel(QWidget):
         self.reviewed_cb.setChecked(bool(reviewed))
         self._updating = False
 
-    def set_options(self, *, allow_oob: bool, show_names: bool) -> None:
+    def set_options(self, *, allow_oob: bool, show_names: bool, show_loupe: bool = True) -> None:
         self._updating = True
         self.oob_cb.setChecked(bool(allow_oob))
         self.show_names_cb.setChecked(bool(show_names))
+        self.show_loupe_cb.setChecked(bool(show_loupe))
         self._updating = False
 
     def set_annotation(self, ann: Annotation | None, defaults: tuple[int, int] = (0, 0)) -> None:
@@ -216,18 +249,26 @@ class InspectorPanel(QWidget):
         self.del_btn.setEnabled(has_ann)
         self.rotate_btn.setEnabled(has_ann and is_corners)
         self.reverse_btn.setEnabled(has_ann and is_corners)
+        self.auto_order_btn.setEnabled(has_ann and is_corners)
 
         if ann is not None:
             self.color_combo.setCurrentIndex(min(ann.color_id, preset.num_colors - 1))
             self.class_combo.setCurrentIndex(min(ann.class_id, preset.num_classes - 1))
             score = f" · score {ann.confidence:.4f}" if ann.confidence is not None else ""
             self.details_label.setText(f"{preset.name} · {ann.source.value}{score} · {ann.id[:8]}")
+            issues = validate_quad_geometry(ann.points) if is_corners else ()
+            if issues:
+                self.geometry_warning_label.setText(self._format_geometry_warning(issues))
+                self.geometry_warning_label.setVisible(True)
+            else:
+                self.geometry_warning_label.setVisible(False)
         else:
             def_col, def_cls = defaults
             self.color_combo.setCurrentIndex(min(max(0, def_col), preset.num_colors - 1))
             self.class_combo.setCurrentIndex(min(max(0, def_cls), preset.num_classes - 1))
             hint = "仅需画目标框。" if preset_id == "bbox_single" else "下方属性作为新建默认值。"
             self.details_label.setText(f"新建预设：{preset.name}；{hint}")
+            self.geometry_warning_label.setVisible(False)
 
         for idx in range(4):
             sx, sy = self._spin_boxes[idx]
@@ -259,9 +300,24 @@ class InspectorPanel(QWidget):
         if not self._updating:
             self.allow_oob_toggled.emit(checked)
 
+    @staticmethod
+    def _format_geometry_warning(issues: tuple[str, ...]) -> str:
+        reasons: list[str] = []
+        if "self_intersecting" in issues:
+            reasons.append("四边形自交")
+        if "degenerate" in issues:
+            reasons.append("面积过小或顶点重合")
+        if "wrong_order" in issues:
+            reasons.append("点序非标准 LT→LB→RB→RT")
+        return f"⚠ {' / '.join(reasons)}，请按 O 或点击“自动重排”修正"
+
     def _on_show_names_toggled(self, checked: bool) -> None:
         if not self._updating:
             self.show_names_toggled.emit(checked)
+
+    def _on_show_loupe_toggled(self, checked: bool) -> None:
+        if not self._updating:
+            self.show_loupe_toggled.emit(checked)
 
     def _on_color_changed(self) -> None:
         if not self._updating and self.color_combo.currentData() is not None:

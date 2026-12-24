@@ -181,6 +181,37 @@ class FileListPanel(QWidget):
         nxt = 0 if cur < 0 else max(0, min(count - 1, cur + delta))
         self.list_view.setCurrentIndex(self._proxy.index(nxt, 0))
 
+    def select_next_unreviewed(self, current_relative_path: Path | None = None) -> Path | None:
+        """Select the next UNSAVED/PENDING image in the visible list (wrapping around)."""
+        count = self._proxy.rowCount()
+        if count == 0:
+            return None
+
+        cur_row = -1
+        if current_relative_path is not None:
+            for row in range(count):
+                entry: ImageEntry | None = self._proxy.index(row, 0).data(_ROLE_ENTRY)
+                if entry is not None and entry.relative_path == current_relative_path:
+                    cur_row = row
+                    break
+
+        if cur_row >= 0:
+            order = list(range(cur_row + 1, count)) + list(range(cur_row))
+        else:
+            start = max(0, min(self.list_view.currentIndex().row(), count - 1))
+            order = list(range(start, count)) + list(range(start))
+
+        for row in order:
+            idx = self._proxy.index(row, 0)
+            entry = idx.data(_ROLE_ENTRY)
+            if entry is not None and entry.status in (
+                ReviewStatus.UNSAVED,
+                ReviewStatus.PENDING,
+            ):
+                self.list_view.setCurrentIndex(idx)
+                return entry.relative_path
+        return None
+
     def _on_search_changed(self, text: str) -> None:
         self._proxy.set_search(text)
         self._refresh_stats_text()

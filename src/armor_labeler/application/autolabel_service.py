@@ -2,18 +2,83 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from ..domain.models import Annotation, ImageDocument
+from ..domain.geometry import annotations_overlap
+from ..domain.models import Annotation, AnnotationSource, ImageDocument
 from ..domain.ports import CancelToken
 from ..domain.presets import PresetRegistry, PresetSpec
 from .settings_service import InferenceSettings
 from .workspace_service import WorkspaceService
+
+
+@dataclass(frozen=True, slots=True)
+class MergePredictionResult:
+    """Outcome of merging single-image model predictions against existing annotations."""
+
+    merged: tuple[Annotation, ...]
+    added: int
+    skipped_duplicates: int
+    replaced_model: int
+
+    @property
+    def changed(self) -> bool:
+        return self.added > 0 or self.replaced_model > 0
+
+
+def merge_single_predictions(
+    existing: Sequence[Annotation],
+    predicted: Sequence[Annotation],
+    *,
+    mode: str = "dedup_append",
+    iou_threshold: float = 0.50,
+    corner_dist_ratio: float = 0.25,
+) -> MergePredictionResult:
+    """Merge model predictions into existing annotations without duplicating overlapping targets.
+
+    - ``"dedup_append"``: keeps all existing annotations and appends only non-overlapping candidates.
+    - ``"replace_model"``: removes prior MODEL annotations while preserving all MANUAL annotations,
+      then appends candidates that do not overlap any kept MANUAL annotation.
+    """
+    if mode not in ("dedup_append", "replace_model"):
+        raise ValueError(f"Unsupported single_infer_mode: {mode}")
+
+    if mode == "replace_model":
+        kept = [ann for ann in existing if ann.source != AnnotationSource.MODEL]
+        replaced_model = len(existing) - len(kept)
+    else:
+        kept = list(existing)
+        replaced_model = 0
+
+    added = 0
+    skipped_duplicates = 0
+    for cand in predicted:
+        is_dup = any(
+            annotations_overlap(
+                cand.points,
+                other.points,
+                iou_threshold=iou_threshold,
+                corner_dist_ratio=corner_dist_ratio,
+            )
+            for other in kept
+        )
+        if is_dup:
+            skipped_duplicates += 1
+            continue
+        kept.append(cand)
+        added += 1
+
+    return MergePredictionResult(
+        merged=tuple(kept),
+        added=added,
+        skipped_duplicates=skipped_duplicates,
+        replaced_model=replaced_model,
+    )
 
 
 @dataclass(frozen=True, slots=True)

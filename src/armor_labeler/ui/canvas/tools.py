@@ -46,6 +46,10 @@ class CanvasTool(ABC):
     def is_dragging(self) -> bool:
         return False
 
+    @property
+    def is_dragging_point(self) -> bool:
+        return False
+
     @abstractmethod
     def on_mouse_press(
         self, canvas: CanvasWidget, pos: QPointF, button: Qt.MouseButton
@@ -76,6 +80,10 @@ class SelectAndEditTool(CanvasTool):
     @property
     def is_dragging(self) -> bool:
         return bool(self._drag_mode)
+
+    @property
+    def is_dragging_point(self) -> bool:
+        return self._drag_mode == "point"
 
     def reset(self) -> None:
         super().reset()
@@ -252,9 +260,11 @@ class CreateBoxTwoClickTool(CanvasTool):
         canvas.emit_status("已创建方框目标；拖动角点可保持矩形调整大小，N 继续新建。")
 
     def on_mouse_move(self, canvas: CanvasWidget, pos: QPointF) -> None:
-        if not self.draft.points:
-            return
         cur = canvas.clamp_if_needed(canvas.viewport.widget_to_image(pos))
+        self.draft.cursor_pos = cur
+        if not self.draft.points:
+            canvas.update()
+            return
         try:
             self.draft.preview_box = box_points(self.draft.points[0], cur)
         except ValueError:
@@ -285,9 +295,11 @@ class CreateBoxDragTool(CanvasTool):
         canvas.update()
 
     def on_mouse_move(self, canvas: CanvasWidget, pos: QPointF) -> None:
-        if not self.draft.points:
-            return
         cur = canvas.clamp_if_needed(canvas.viewport.widget_to_image(pos))
+        self.draft.cursor_pos = cur
+        if not self.draft.points:
+            canvas.update()
+            return
         try:
             self.draft.preview_box = box_points(self.draft.points[0], cur)
         except ValueError:

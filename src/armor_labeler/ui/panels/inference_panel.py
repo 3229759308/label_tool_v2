@@ -100,7 +100,18 @@ class InferencePanel(QWidget):
         self.iou_spin.valueChanged.connect(self._emit_settings)
         form.addRow("NMS IoU", self.iou_spin)
 
-        self.infer_cur_btn = QPushButton("当前图推理（追加） [I]")
+        self.single_mode_combo = QComboBox()
+        self.single_mode_combo.addItem("智能追加（自动去重）", "dedup_append")
+        self.single_mode_combo.addItem("替换旧预测（保留人工）", "replace_model")
+        self.single_mode_combo.setToolTip(
+            "单图推理与已有目标合并策略：\n"
+            "• 智能追加：跳过与已有目标重合的候选，避免重复叠加\n"
+            "• 替换旧预测：清除旧的模型预测并写入新结果，所有人工标注保持不动"
+        )
+        self.single_mode_combo.currentIndexChanged.connect(self._emit_settings)
+        form.addRow("单图合并", self.single_mode_combo)
+
+        self.infer_cur_btn = QPushButton("当前图推理 [I]")
         self.infer_cur_btn.clicked.connect(self.infer_current_clicked.emit)
         form.addRow(self.infer_cur_btn)
 
@@ -138,6 +149,7 @@ class InferencePanel(QWidget):
         self._select_combo(self.adapter_combo, settings.adapter)
         self._select_combo(self.preprocess_combo, settings.preprocess)
         self._select_combo(self.output_space_combo, settings.output_coordinates)
+        self._select_combo(self.single_mode_combo, settings.single_infer_mode)
         self.conf_spin.setValue(float(settings.confidence))
         self.iou_spin.setValue(float(settings.iou))
         self._update_contract_hint()
@@ -211,6 +223,7 @@ class InferencePanel(QWidget):
         self._settings.adapter = str(self.adapter_combo.currentData())
         self._settings.preprocess = str(self.preprocess_combo.currentData())
         self._settings.output_coordinates = str(self.output_space_combo.currentData())
+        self._settings.single_infer_mode = str(self.single_mode_combo.currentData())
         self._settings.confidence = float(self.conf_spin.value())
         self._settings.iou = float(self.iou_spin.value())
         self._update_contract_hint()
@@ -229,6 +242,7 @@ class InferencePanel(QWidget):
             self.adapter_combo,
             self.preprocess_combo,
             self.output_space_combo,
+            self.single_mode_combo,
         ):
             widget.setEnabled(not busy)
         self.stop_btn.setEnabled(busy)

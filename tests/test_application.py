@@ -17,9 +17,11 @@ from armor_labeler.application import (
     ExportService,
     InferenceSettings,
     ReplaceAnnotationCommand,
+    ReplaceDocumentAnnotationsCommand,
     SettingsService,
     UndoStack,
     WorkspaceService,
+    merge_single_predictions,
 )
 from armor_labeler.application.workspace_service import default_labels_dir
 from armor_labeler.domain import (
@@ -203,16 +205,28 @@ def test_settings_service_persists_and_validates_offline_exposure(tmp_path: Path
     cfg_path = tmp_path / "settings.json"
     svc = SettingsService(cfg_path)
 
-    # Missing field in older settings defaults gracefully to 0.0 EV
+    # Missing fields in older settings default gracefully
     cfg_path.write_text('{"schema_version": 2, "active_preset_id": "armor_v2"}\n', encoding="utf-8")
     loaded = svc.load()
     assert loaded.offline_exposure_ev == 0.0
+    assert loaded.exposure_highlight_protect is True
+    assert loaded.show_loupe is True
+    assert loaded.loupe_zoom == 10.0
 
-    # Round-trip save/load preserves configured exposure
+    # Round-trip save/load preserves configured exposure, highlight protection, and loupe settings
     loaded.offline_exposure_ev = 3.5
+    loaded.exposure_highlight_protect = False
+    loaded.show_loupe = False
+    loaded.loupe_zoom = 16.0
     svc.save(loaded)
     reloaded = svc.load()
     assert reloaded.offline_exposure_ev == 3.5
+    assert reloaded.exposure_highlight_protect is False
+    assert reloaded.show_loupe is False
+    assert reloaded.loupe_zoom == 16.0
+
+    with pytest.raises(ValueError, match="loupe_zoom"):
+        AppSettings.from_dict({"loupe_zoom": 2.0})
 
     # Out-of-range values fail strict validation
     with pytest.raises(ValueError, match="offline_exposure_ev"):
@@ -256,3 +270,106 @@ def test_default_labels_dir_matches_unified_data_workspace_sidecar_rules(tmp_pat
     assert default_labels_dir(external_dir, shenzhen_suffix=True) == (
         external_dir.resolve().with_name("external_raw_shenzhen_labels")
     )
+
+
+def test_single_prediction_dedup_and_replace_model_preserves_manual_and_supports_undo(
+    tmp_path: Path,
+):
+    manual_a = Annotation(
+        "armor_v2",
+        0,
+        0,
+        ((20.0, 20.0), (20.0, 80.0), (80.0, 80.0), (80.0, 20.0)),
+        source=AnnotationSource.MANUAL,
+    )
+    old_model_b = Annotation(
+        "armor_v2",
+        1,
+        1,
+        ((150.0, 40.0), (150.0, 100.0), (210.0, 100.0), (210.0, 40.0)),
+        confidence=0.80,
+        source=AnnotationSource.MODEL,
+    )
+    # Candidate 1 overlaps manual_a (jittered by 3px), Candidate 2 overlaps old_model_b, Candidate 3 is new
+    cand_overlap_manual = Annotation(
+        "armor_v2",
+        0,
+        0,
+        ((23.0, 22.0), (22.0, 82.0), (82.0, 81.0), (83.0, 21.0)),
+        confidence=0.92,
+        source=AnnotationSource.MODEL,
+    )
+    cand_overlap_model = Annotation(
+        "armor_v2",
+        1,
+        1,
+        ((152.0, 41.0), (151.0, 101.0), (211.0, 100.0), (212.0, 41.0)),
+        confidence=0.95,
+        source=AnnotationSource.MODEL,
+    )
+    cand_new = Annotation(
+        "armor_v2",
+        0,
+        1,
+        ((240.0, 120.0), (240.0, 180.0), (300.0, 180.0), (300.0, 120.0)),
+        confidence=0.89,
+        source=AnnotationSource.MODEL,
+    )
+
+    # 1. dedup_append: skips both overlapping candidates, appends only cand_new
+    res_append = merge_single_predictions(
+        [manual_a, old_model_b],
+        [cand_overlap_manual, cand_overlap_model, cand_new],
+        mode="dedup_append",
+        iou_threshold=0.50,
+    )
+    assert res_append.added == 1
+    assert res_append.skipped_duplicates == 2
+    assert res_append.replaced_model == 0
+    assert [a.id for a in res_append.merged] == [manual_a.id, old_model_b.id, cand_new.id]
+
+    # Running a second identical pass produces zero changes (no duplicate stacking!)
+    res_repeat = merge_single_predictions(
+        res_append.merged,
+        [cand_overlap_manual, cand_overlap_model, cand_new],
+        mode="dedup_append",
+        iou_threshold=0.50,
+    )
+    assert not res_repeat.changed
+    assert res_repeat.added == 0
+    assert res_repeat.skipped_duplicates == 3
+
+    # 2. replace_model: replaces old_model_b, preserves manual_a, deduplicates cand_overlap_manual
+    res_replace = merge_single_predictions(
+        [manual_a, old_model_b],
+        [cand_overlap_manual, cand_overlap_model, cand_new],
+        mode="replace_model",
+        iou_threshold=0.50,
+    )
+    assert res_replace.replaced_model == 1
+    assert res_replace.added == 2
+    assert res_replace.skipped_duplicates == 1
+    assert [a.id for a in res_replace.merged] == [
+        manual_a.id,
+        cand_overlap_model.id,
+        cand_new.id,
+    ]
+
+    # 3. ReplaceDocumentAnnotationsCommand cleanly undoes and restores reviewed state
+    doc = ImageDocument(
+        image_path=tmp_path / "a.png",
+        relative_path=Path("a.png"),
+        width=320,
+        height=240,
+        annotations=[manual_a, old_model_b],
+        reviewed=True,
+    )
+    stack = UndoStack()
+    stack.push(
+        ReplaceDocumentAnnotationsCommand(list(doc.annotations), list(res_replace.merged)), doc
+    )
+    assert not doc.reviewed
+    assert len(doc.annotations) == 3
+    assert stack.undo(doc)
+    assert doc.reviewed
+    assert [a.id for a in doc.annotations] == [manual_a.id, old_model_b.id]

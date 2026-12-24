@@ -4,9 +4,14 @@
   "service": "armor-labeler",
   "workspaceFolder": "/workspace",
   "remoteUser": "dev",
+  "remoteEnv": {
+    "DISPLAY": "${localEnv:DISPLAY}"
+  },
   "customizations": {
     "vscode": {
       "settings": {
+        "remote.autoForwardPorts": false,
+        "http.proxySupport": "override",
         "python.defaultInterpreterPath": "/usr/local/bin/python",
         "python.testing.pytestEnabled": true,
         "python.testing.pytestArgs": ["tests"],

@@ -21,6 +21,7 @@ from armor_labeler.application import (
     UndoStack,
     WorkspaceService,
 )
+from armor_labeler.application.workspace_service import default_labels_dir
 from armor_labeler.domain import (
     Annotation,
     AnnotationSource,
@@ -218,3 +219,40 @@ def test_settings_service_persists_and_validates_offline_exposure(tmp_path: Path
         AppSettings.from_dict({"offline_exposure_ev": -0.5})
     with pytest.raises(ValueError, match="offline_exposure_ev"):
         AppSettings.from_dict({"offline_exposure_ev": 6.5})
+
+
+def test_default_labels_dir_matches_unified_data_workspace_sidecar_rules(tmp_path: Path):
+    corpus_clip = tmp_path / "data" / "workspace" / "corpus" / "旧步兵3" / "蓝旧3_2m"
+    inbox_clip = tmp_path / "data" / "workspace" / "inbox" / "manual" / "新步兵" / "clip01"
+    quarantine_clip = tmp_path / "data" / "workspace" / "quarantine" / "20261209_invalid" / "clip01"
+    other_ws_dir = tmp_path / "workspace" / "misc_images"
+    external_dir = tmp_path / "external_raw"
+    sidecar_external = tmp_path / "external_with_sidecar"
+
+    for d in (
+        corpus_clip,
+        inbox_clip,
+        quarantine_clip,
+        other_ws_dir,
+        external_dir,
+        sidecar_external,
+    ):
+        d.mkdir(parents=True)
+    (sidecar_external / "sample.png.json").write_text("{}", encoding="utf-8")
+
+    # Unified /data/workspace/{corpus,inbox,quarantine} and existing sidecars stay co-located
+    assert default_labels_dir(corpus_clip) == corpus_clip.resolve()
+    assert default_labels_dir(inbox_clip) == inbox_clip.resolve()
+    assert default_labels_dir(quarantine_clip) == quarantine_clip.resolve()
+    assert default_labels_dir(sidecar_external) == sidecar_external.resolve()
+
+    # Non-sidecar directories outside corpus/inbox/quarantine retain sibling *_labels convention
+    assert default_labels_dir(other_ws_dir) == other_ws_dir.resolve().with_name(
+        "misc_images_labels"
+    )
+    assert default_labels_dir(external_dir) == external_dir.resolve().with_name(
+        "external_raw_labels"
+    )
+    assert default_labels_dir(external_dir, shenzhen_suffix=True) == (
+        external_dir.resolve().with_name("external_raw_shenzhen_labels")
+    )

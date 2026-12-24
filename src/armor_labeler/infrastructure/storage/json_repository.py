@@ -24,9 +24,16 @@ class JsonAnnotationRepository:
     `created_at` / `updated_at` timestamps while backing up previous versions to `.json.bak`.
     """
 
-    def __init__(self, labels_dir: Path, default_legacy_preset_id: str = "armor_corners"):
+    def __init__(
+        self,
+        labels_dir: Path,
+        default_legacy_preset_id: str = "armor_corners",
+        *,
+        sidecar: bool = False,
+    ):
         self.labels_dir = labels_dir.expanduser().resolve()
         self.default_legacy_preset_id = default_legacy_preset_id
+        self.sidecar = sidecar
 
     def label_path_for(self, relative_image: Path) -> Path:
         target = self.labels_dir / f"{relative_image.as_posix()}.json"
@@ -43,10 +50,17 @@ class JsonAnnotationRepository:
         image_block = raw.get("image")
         if isinstance(image_block, dict):
             rel_str = image_block.get("relative_path")
-            if rel_str is not None and str(rel_str) != relative_image.as_posix():
-                raise ValueError(
-                    f"Label relative_path '{rel_str}' does not match '{relative_image.as_posix()}'"
+            if rel_str is not None:
+                allowed = (
+                    {relative_image.as_posix(), relative_image.name}
+                    if self.sidecar
+                    else {relative_image.as_posix()}
                 )
+                if str(rel_str) not in allowed:
+                    raise ValueError(
+                        f"Label relative_path '{rel_str}' does not match "
+                        f"'{relative_image.as_posix()}'"
+                    )
             width = validate_int(image_block["width"], "image.width", 1)
             height = validate_int(image_block["height"], "image.height", 1)
             return width, height
@@ -138,10 +152,11 @@ class JsonAnnotationRepository:
                 created_at = prev_raw.get("created_at")
 
         now = datetime.now(UTC).isoformat()
+        stored_rel_path = doc.relative_path.name if self.sidecar else doc.relative_path.as_posix()
         payload: dict[str, Any] = {
             "schema_version": SCHEMA_VERSION,
             "image": {
-                "relative_path": doc.relative_path.as_posix(),
+                "relative_path": stored_rel_path,
                 "width": int(doc.width),
                 "height": int(doc.height),
             },

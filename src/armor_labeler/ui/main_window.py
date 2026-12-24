@@ -48,6 +48,7 @@ from ..domain.geometry import (
 from ..domain.models import AnnotationSource, BoxDrawMode, ImageDocument
 from ..domain.presets import PresetRegistry, PresetSpec, ShapeType
 from ..infrastructure.platform.image_io import read_image_bgr, read_image_size
+from ..infrastructure.platform.paths import default_datasets_dir, default_workspace_dir
 from ..infrastructure.storage.json_repository import JsonAnnotationRepository
 from .canvas import CanvasWidget
 from .dialogs import ConfigDialog, ExportDialog, HelpDialog
@@ -269,11 +270,19 @@ class MainWindow(QMainWindow):
 
     # --- Workspace operations ---
 
+    def _initial_workspace_browse_dir(self) -> str:
+        last_dir = self.settings.last_images_dir.strip()
+        if last_dir:
+            candidate = Path(last_dir).expanduser()
+            if candidate.is_dir():
+                return str(candidate)
+        return str(default_workspace_dir() or Path.home())
+
     def open_directory_dialog(self) -> None:
         if self._is_inferring():
             self.statusBar().showMessage("请先停止批量推理，再切换文件夹。")
             return
-        start = self.settings.last_images_dir or str(Path.home())
+        start = self._initial_workspace_browse_dir()
         chosen = QFileDialog.getExistingDirectory(self, "选择图片目录", start)
         if chosen:
             self.open_workspace(Path(chosen))
@@ -284,9 +293,12 @@ class MainWindow(QMainWindow):
         if self._is_inferring():
             self.statusBar().showMessage("请先停止批量推理，再更换标签目录。")
             return
-        chosen = QFileDialog.getExistingDirectory(
-            self, "选择标签目录", str(self.workspace.images_dir.parent)
+        start_dir = (
+            self.workspace.labels_dir
+            if self.workspace.labels_dir.is_dir()
+            else self.workspace.images_dir.parent
         )
+        chosen = QFileDialog.getExistingDirectory(self, "选择标签目录", str(start_dir))
         if chosen:
             self.open_workspace(self.workspace.images_dir, Path(chosen))
 
@@ -300,7 +312,10 @@ class MainWindow(QMainWindow):
             if labels_dir
             else default_labels_dir(resolved_images, shenzhen_suffix=use_sz)
         )
-        repo = JsonAnnotationRepository(resolved_labels)
+        repo = JsonAnnotationRepository(
+            resolved_labels,
+            sidecar=(resolved_labels == resolved_images),
+        )
         self.workspace = WorkspaceService(
             images_dir=resolved_images,
             labels_dir=resolved_labels,
@@ -625,10 +640,18 @@ class MainWindow(QMainWindow):
         self._sync_ui_from_doc()
         self.statusBar().showMessage(f"配置已保存到 {self.settings_service.config_path}")
 
+    def _default_export_output_parent(self) -> Path:
+        datasets_dir = default_datasets_dir()
+        if datasets_dir is not None:
+            return datasets_dir
+        if self.workspace is not None:
+            return self.workspace.images_dir.parent
+        return Path.home()
+
     def _open_export_dialog(self) -> None:
         if self.workspace is None or not self.save_current_document():
             return
-        dlg = ExportDialog(self.workspace.images_dir.parent, self)
+        dlg = ExportDialog(self._default_export_output_parent(), self)
         if dlg.exec() != ExportDialog.DialogCode.Accepted:
             return
         try:

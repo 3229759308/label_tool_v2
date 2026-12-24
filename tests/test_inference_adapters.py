@@ -161,9 +161,9 @@ def test_v8n_0726_and_shenzhen_0526_adapters(tmp_path: Path):
 
 
 def test_real_legacy_openvino_xml_inference_if_mounted():
-    xml_path = Path("/data/legacy_models/yolo26n_pose_color_qat_int8.xml")
+    xml_path = Path("/data/models/baselines/yolo26n_pose_color_qat_int8.xml")
     if not xml_path.is_file():
-        pytest.skip(f"Legacy OpenVINO IR not mounted at {xml_path}")
+        pytest.skip(f"Baseline OpenVINO IR not mounted at {xml_path}")
 
     plugin = InferencePlugin()
     presets = PresetRegistry()

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QComboBox,
@@ -19,6 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from ...application.settings_service import InferenceSettings
+from ...infrastructure.platform.paths import default_models_dir
 
 
 class InferencePanel(QWidget):
@@ -179,11 +182,20 @@ class InferencePanel(QWidget):
                 "所有保存标注均统一为原图像素坐标。"
             )
 
+    def _initial_model_browse_path(self) -> str:
+        configured = self.model_edit.text().strip()
+        if configured:
+            candidate = Path(configured).expanduser()
+            if candidate.exists() or candidate.parent.is_dir():
+                return str(candidate)
+        return str(default_models_dir() or Path.cwd())
+
     def _browse_model(self) -> None:
+        start = self._initial_model_browse_path()
         path, _ = QFileDialog.getOpenFileName(
             self,
             "选择预标注模型 (.onnx 或 OpenVINO .xml)",
-            self.model_edit.text(),
+            start,
             "Model Files (*.onnx *.xml);;All Files (*)",
         )
         if path:

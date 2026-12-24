@@ -68,6 +68,13 @@ def test_full_tier_mounts_inference_panel(qapp, tmp_path: Path, monkeypatch):
     assert full_win.inference_panel.preprocess_combo.count() == 2
     assert full_win.inference_panel.output_space_combo.count() == 2
     assert "[FULL]" in full_win.windowTitle()
+
+    # Stale legacy model_path falls back to shared /data/models directory
+    models_dir = tmp_path / "data" / "models"
+    models_dir.mkdir(parents=True)
+    monkeypatch.setenv("ARMOR_LABELER_MODELS_DIR", str(models_dir))
+    full_win.inference_panel.model_edit.setText(str(tmp_path / "deleted_models" / "old.onnx"))
+    assert Path(full_win.inference_panel._initial_model_browse_path()) == models_dir.resolve()
     full_win.close()
 
 
@@ -214,3 +221,51 @@ def test_offline_exposure_controls_preview_persistence_and_raw_protection(
     assert reopened.canvas._pixmap.toImage().pixelColor(10, 10).red() == 10
     assert not reopened.toolbar_panel.exposure_reset_btn.isEnabled()
     reopened.close()
+
+
+def test_unified_data_defaults_for_workspace_export_and_stale_paths(
+    qapp, tmp_path: Path, monkeypatch
+):
+    del qapp
+    monkeypatch.setenv("ARMOR_LABELER_FORCE_LITE", "1")
+    data_root = tmp_path / "data"
+    corpus_dir = data_root / "workspace" / "corpus"
+    inbox_clip = data_root / "workspace" / "inbox" / "manual" / "clip_a"
+    datasets_dir = data_root / "datasets"
+    models_dir = data_root / "models"
+    for d in (corpus_dir, inbox_clip, datasets_dir, models_dir):
+        d.mkdir(parents=True)
+
+    arr = np.full((120, 160, 3), 50, dtype=np.uint8)
+    ok, buf = cv2.imencode(".png", arr)
+    assert ok
+    buf.tofile(str(inbox_clip / "f0000001.png"))
+
+    monkeypatch.setenv("ARMOR_LABELER_DATA_DIR", str(data_root))
+    monkeypatch.delenv("ARMOR_LABELER_WORKSPACE_DIR", raising=False)
+    monkeypatch.delenv("ARMOR_LABELER_DATASETS_DIR", raising=False)
+    monkeypatch.delenv("ARMOR_LABELER_MODELS_DIR", raising=False)
+
+    cfg_path = tmp_path / "settings.json"
+    cfg_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 2,
+                "last_images_dir": str(tmp_path / "deleted_legacy_dir"),
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    win = create_main_window(build_parser().parse_args(["--config", str(cfg_path)]))
+    # Stale last_images_dir falls back cleanly to /data/workspace/corpus
+    assert Path(win._initial_workspace_browse_dir()) == corpus_dir.resolve()
+    # Export dialog default parent resolves to /data/datasets
+    assert win._default_export_output_parent() == datasets_dir.resolve()
+
+    # Opening workspace/inbox clip activates co-located sidecar mode automatically
+    win.open_workspace(inbox_clip)
+    assert win.workspace is not None
+    assert win.workspace.labels_dir == inbox_clip.resolve()
+    assert "同目录 Sidecar" in win.file_panel.labels_dir_label.text()
+    win.close()

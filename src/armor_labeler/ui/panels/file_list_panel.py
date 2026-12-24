@@ -140,7 +140,10 @@ class FileListPanel(QWidget):
 
     def set_directories(self, images_dir: Path, labels_dir: Path) -> None:
         self.folder_label.setText(str(images_dir))
-        self.labels_dir_label.setText(f"标签目录：{labels_dir}")
+        if labels_dir == images_dir:
+            self.labels_dir_label.setText(f"标签目录：{labels_dir}（同目录 Sidecar）")
+        else:
+            self.labels_dir_label.setText(f"标签目录：{labels_dir}")
 
     def set_entries(self, entries: list[ImageEntry], counts: dict[ReviewStatus, int]) -> None:
         self._model.set_entries(entries)

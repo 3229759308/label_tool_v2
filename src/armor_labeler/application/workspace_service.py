@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from itertools import pairwise
 from pathlib import Path
 
 from ..domain.models import IMAGE_EXTENSIONS, ImageDocument, ReviewStatus
@@ -40,9 +41,36 @@ def scan_image_files(images_dir: Path) -> list[Path]:
     return sorted(images, key=lambda p: p.relative_to(root).as_posix().casefold())
 
 
+_WORKSPACE_SIDECAR_SUBDIRS = frozenset({"corpus", "inbox", "quarantine"})
+
+
+def _is_sidecar_workspace_dir(resolved: Path) -> bool:
+    """Return True for canonical workspace/{corpus,inbox,quarantine} paths or any corpus folder."""
+    parts = resolved.parts
+    if "corpus" in parts:
+        return True
+    return any(
+        parent == "workspace" and child in _WORKSPACE_SIDECAR_SUBDIRS
+        for parent, child in pairwise(parts)
+    )
+
+
+def _has_sidecar_labels(images_dir: Path) -> bool:
+    """Return True if images_dir already contains any co-located `<image>.json` sidecar file."""
+    for item in images_dir.rglob("*.json"):
+        if not item.is_file():
+            continue
+        image_suffix = Path(item.stem).suffix.lower()
+        if image_suffix in IMAGE_EXTENSIONS:
+            return True
+    return False
+
+
 def default_labels_dir(images_dir: Path, *, shenzhen_suffix: bool = False) -> Path:
-    """Default sibling labels directory `<images_dir_name>_labels` (or `_shenzhen_labels`)."""
+    """Resolve labels dir: co-located sidecar in workspace/{corpus,inbox,quarantine} or existing sidecars."""
     resolved = images_dir.expanduser().resolve()
+    if resolved.is_dir() and (_is_sidecar_workspace_dir(resolved) or _has_sidecar_labels(resolved)):
+        return resolved
     suffix = "_shenzhen_labels" if shenzhen_suffix else "_labels"
     return resolved.with_name(f"{resolved.name}{suffix}")
 

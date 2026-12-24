@@ -17,10 +17,14 @@ COLOR_PALETTE: tuple[QColor, ...] = (
 SINGLE_TARGET_COLOR = QColor("#62cfac")
 
 CORNER_COLORS: tuple[QColor, ...] = (
-    QColor("#f97316"),  # LT: Orange
-    QColor("#22c55e"),  # LB: Green
-    QColor("#eab308"),  # RB: Yellow
-    QColor("#ef4444"),  # RT: Red
+    QColor("#f97316"),  # 0: Orange (LT)
+    QColor("#22c55e"),  # 1: Green (LB)
+    QColor("#eab308"),  # 2: Yellow (RB)
+    QColor("#ef4444"),  # 3: Red (RT)
+    QColor("#38bdf8"),  # 4: Sky
+    QColor("#a855f7"),  # 5: Purple
+    QColor("#ec4899"),  # 6: Pink
+    QColor("#14b8a6"),  # 7: Teal
 )
 
 STATUS_BADGES: dict[ReviewStatus, tuple[str, QColor]] = {

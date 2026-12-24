@@ -1,17 +1,17 @@
-"""Exporter for normalized 17-column YOLO-Pose labels (rejects out-of-bounds or degenerate boxes)."""
+"""Exporter for normalized (5 + 3K)-column YOLO-Pose labels (rejects out-of-bounds or degenerate boxes)."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from pathlib import Path
 
-from ...domain.geometry import corners_bounding_box, has_out_of_bounds_points
+from ...domain.geometry import has_out_of_bounds_points, points_bounding_box
 from ...domain.models import Annotation, ExportFormat
 from ...domain.presets import PresetSpec
 
 
 class YoloPoseExporter:
-    """Write `combined_class cx cy w h x0 y0 2 x1 y1 2 x2 y2 2 x3 y3 2` normalized to [0, 1]."""
+    """Write `combined_class cx cy w h x0 y0 2 ... x{K-1} y{K-1} 2` normalized to [0, 1]."""
 
     format_id: str = ExportFormat.YOLO_POSE.value
 
@@ -33,7 +33,7 @@ class YoloPoseExporter:
                     f"YOLO-Pose export rejects out-of-bounds points (annotation {ann.id}); "
                     "use custom-head-pixels format or adjust points inside image bounds."
                 )
-            xmin, ymin, xmax, ymax = corners_bounding_box(ann.points)
+            xmin, ymin, xmax, ymax = points_bounding_box(ann.points)
             bw = xmax - xmin
             bh = ymax - ymin
             if bw <= 0.0 or bh <= 0.0:

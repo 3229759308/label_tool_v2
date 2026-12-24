@@ -1,7 +1,8 @@
-"""Full-tier inference control panel (mounted dynamically ONLY when inference plugins exist)."""
+"""Full-tier inference control panel dynamically populated from registered model plugins."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 
 from PySide6.QtCore import Signal
@@ -21,23 +22,30 @@ from PySide6.QtWidgets import (
 )
 
 from ...application.settings_service import InferenceSettings
+from ...domain.ports import ModelAdapter
 from ...infrastructure.platform.paths import default_models_dir
 
 
 class InferencePanel(QWidget):
-    """Controls ONNX / OpenVINO pre-labeling with preprocess, output-space, and contract hints."""
+    """Controls ONNX / OpenVINO pre-labeling with dynamic model interpreter plugin discovery."""
 
     settings_changed = Signal(object)  # InferenceSettings
     infer_current_clicked = Signal()
     infer_batch_clicked = Signal()
     stop_clicked = Signal()
 
-    def __init__(self, settings: InferenceSettings, parent: QWidget | None = None):
+    def __init__(
+        self,
+        settings: InferenceSettings,
+        adapters: Sequence[ModelAdapter] = (),
+        parent: QWidget | None = None,
+    ):
         super().__init__(parent)
         self._settings = settings
+        self._adapters: dict[str, ModelAdapter] = {a.adapter_id: a for a in adapters}
         self._updating = False
 
-        box = QGroupBox("自动预标注 (ONNX / OpenVINO)")
+        box = QGroupBox("自动预标注 (模型插件)")
         form = QFormLayout(box)
         self._form = form
 
@@ -66,15 +74,12 @@ class InferencePanel(QWidget):
         form.addRow("执行引擎", self.backend_combo)
 
         self.adapter_combo = QComboBox()
-        for val, label in (
-            ("auto", "自动识别模型格式"),
-            ("armor_v2_11col", "v2 统一 11 列 (ONNX/OV)"),
-            ("v8n_0726", "旧 v8n-0726 (21 通道)"),
-            ("shenzhen_0526", "旧 Shenzhen-0526 (22 列)"),
-        ):
-            self.adapter_combo.addItem(label, val)
+        self.adapter_combo.addItem("自动识别模型插件", "auto")
+        for adapter in adapters:
+            label = getattr(adapter, "display_name", adapter.adapter_id)
+            self.adapter_combo.addItem(label, adapter.adapter_id)
         self.adapter_combo.currentIndexChanged.connect(self._emit_settings)
-        form.addRow("模型协议", self.adapter_combo)
+        form.addRow("解释器插件", self.adapter_combo)
 
         self.preprocess_combo = QComboBox()
         self.preprocess_combo.addItem("Letterbox 等比例填充", "letterbox")
@@ -146,6 +151,8 @@ class InferencePanel(QWidget):
         self._settings = settings
         self.model_edit.setText(settings.model_path)
         self._select_combo(self.backend_combo, settings.backend)
+        if settings.adapter != "auto" and self.adapter_combo.findData(settings.adapter) < 0:
+            self.adapter_combo.addItem(f"{settings.adapter} (未加载)", settings.adapter)
         self._select_combo(self.adapter_combo, settings.adapter)
         self._select_combo(self.preprocess_combo, settings.preprocess)
         self._select_combo(self.output_space_combo, settings.output_coordinates)
@@ -162,36 +169,22 @@ class InferencePanel(QWidget):
             combo.setCurrentIndex(idx)
 
     def _update_contract_hint(self) -> None:
-        adapter = str(self.adapter_combo.currentData() or "auto")
-        show_custom_geo = adapter in ("auto", "v8n_0726")
+        adapter_id = str(self.adapter_combo.currentData() or "auto")
+        adapter = self._adapters.get(adapter_id)
+        show_custom_geo = adapter_id == "auto" or bool(
+            adapter is not None and getattr(adapter, "supports_custom_geometry", False)
+        )
         self._form.setRowVisible(self.preprocess_combo, show_custom_geo)
         self._form.setRowVisible(self.output_space_combo, show_custom_geo)
 
-        if adapter == "armor_v2_11col":
-            self.contract_hint.setText(
-                "v2 11 列契约 · 640×640 RGB Letterbox (pad=114)\n"
-                "输出 [1, N, 11]：xLT..yRT, class_id, color_id, conf\n"
-                "自动逆映射回原图像素坐标"
-            )
-        elif adapter == "shenzhen_0526":
-            self.contract_hint.setText(
-                "Shenzhen 0526 · 640×640 左上贴图补黑\n"
-                "输出 [1, 25200, 22] · 自动过滤未知类并还原原图像素"
-            )
-        elif adapter == "v8n_0726":
-            coord = (
-                "网络输入像素按预处理还原原图"
-                if self.output_space_combo.currentData() == "input"
-                else "直接采用模型原图坐标"
-            )
-            self.contract_hint.setText(
-                f"旧 v8n-0726 · {self._settings.input_width}×{self._settings.input_height}\n"
-                f"颜色 0:4 / 类别 4:13 / 点位 13:21\n{coord}"
-            )
+        if adapter is not None:
+            desc = getattr(adapter, "description", "") or adapter.adapter_id
+            self.contract_hint.setText(desc)
         else:
+            count = len(self._adapters)
             self.contract_hint.setText(
-                "自动识别模型输出契约（支持 v2 11 列 ONNX/OpenVINO、旧 v8n-0726 与 Shenzhen-0526）。\n"
-                "所有保存标注均统一为原图像素坐标。"
+                f"自动匹配已加载的 {count} 个模型解释器插件（支持内置与 /data/models/plugins/*.py 外挂插件）。\n"
+                "所有输出均自动映射到当前预设并保存为原图像素有序点坐标。"
             )
 
     def _initial_model_browse_path(self) -> str:

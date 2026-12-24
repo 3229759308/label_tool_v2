@@ -96,6 +96,27 @@ def default_models_dir() -> Path | None:
     return None
 
 
+def default_plugins_dirs() -> list[Path]:
+    """Return existing external model plugin directories in load order."""
+    candidates: list[Path] = [bundled_configs_dir() / "plugins"]
+    models_dir = default_models_dir()
+    if models_dir is not None:
+        candidates.append(models_dir / "plugins")
+    env_plugins = _resolve_existing_dir(os.environ.get("ARMOR_LABELER_PLUGINS_DIR", ""))
+    if env_plugins is not None:
+        candidates.append(env_plugins)
+
+    seen: set[Path] = set()
+    result: list[Path] = []
+    for path in candidates:
+        if path.is_dir():
+            resolved = path.resolve()
+            if resolved not in seen:
+                seen.add(resolved)
+                result.append(resolved)
+    return result
+
+
 def app_config_path() -> Path:
     """Writable per-user settings JSON path."""
     return Path(user_config_dir(APP_NAME, APP_AUTHOR)) / "settings.json"

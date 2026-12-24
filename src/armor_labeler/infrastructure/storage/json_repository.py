@@ -27,7 +27,7 @@ class JsonAnnotationRepository:
     def __init__(
         self,
         labels_dir: Path,
-        default_legacy_preset_id: str = "armor_corners",
+        default_legacy_preset_id: str = "rm_armor",
         *,
         sidecar: bool = False,
     ):

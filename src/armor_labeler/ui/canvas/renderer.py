@@ -1,4 +1,4 @@
-"""Pure painting renderer for images, 4-color corners, warnings, crosshair, loupe, and canvas HUD."""
+"""Pure painting renderer for images, arbitrary K ordered points, warnings, crosshair, loupe, and HUD."""
 
 from __future__ import annotations
 
@@ -9,9 +9,9 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen, QPixmap, QPolygonF
 
 from ...domain.exposure import exposure_gain
-from ...domain.geometry import validate_quad_geometry
+from ...domain.geometry import validate_points_geometry
 from ...domain.models import Annotation
-from ...domain.presets import PresetRegistry, ShapeType
+from ...domain.presets import PresetRegistry
 from ..theme import CORNER_COLORS, annotation_color
 from .viewport import CanvasViewport
 
@@ -22,7 +22,7 @@ _LOUPE_MARGIN = 12.0
 
 
 class CanvasRenderer:
-    """Stateless painter drawing the image, annotations, drafts, crosshair, loupe, and HUD."""
+    """Stateless painter drawing the image, K-point annotations, drafts, crosshair, loupe, and HUD."""
 
     def render(
         self,
@@ -36,7 +36,6 @@ class CanvasRenderer:
         show_names: bool,
         active_preset_id: str,
         draft_points: Sequence[tuple[float, float]],
-        draft_preview_box: tuple[tuple[float, float], ...] | None,
         cursor_image_pos: tuple[float, float] | None,
         exposure_ev: float = 0.0,
         exposure_highlight_protect: bool = True,
@@ -55,8 +54,8 @@ class CanvasRenderer:
             painter.drawText(
                 painter.viewport(),
                 Qt.AlignmentFlag.AlignCenter,
-                "打开图片文件夹，在顶部选择标注预设\n\n"
-                "N 新建 · 角点点击 / 方框两点或拖拽 · 滚轮缩放 · 中键 / 空格拖动画布",
+                "打开图片文件夹，在顶部选择有序点标注预设\n\n"
+                "N 新建关键点 · 按住 Shift 精细 1:1 瞄准 · 滚轮缩放 · 中键 / 空格拖动画布",
             )
             return
 
@@ -85,9 +84,9 @@ class CanvasRenderer:
             base_col = annotation_color(ann.color_id, ann.preset_id)
             pts = [viewport.image_to_widget(x, y) for x, y in ann.points]
             preset = presets.get(ann.preset_id) if ann.preset_id in presets else None
-            is_corners = preset is None or preset.shape_type == ShapeType.CORNERS
-            quad_issues = validate_quad_geometry(ann.points) if is_corners else ()
-            has_issue = bool(quad_issues)
+            is_closed = preset.closed if preset is not None else True
+            geom_issues = validate_points_geometry(ann.points, closed=is_closed)
+            has_issue = bool(geom_issues)
 
             fill = QColor("#ff4d4f") if has_issue else QColor(base_col)
             fill.setAlpha(46 if has_issue else (38 if is_selected else 14))
@@ -96,11 +95,16 @@ class CanvasRenderer:
             painter.setPen(
                 QPen(outline_col, 2.6 if (is_selected or has_issue) else 1.6, outline_style)
             )
-            painter.setBrush(QBrush(fill))
-            painter.drawPolygon(QPolygonF(pts))
 
-            # Draw 0(LT) -> 1(LB) start direction arrow for 4-corner quads
-            if is_corners:
+            if len(pts) >= 3 and is_closed:
+                painter.setBrush(QBrush(fill))
+                painter.drawPolygon(QPolygonF(pts))
+            elif len(pts) >= 2:
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawPolyline(QPolygonF(pts))
+
+            # Draw 0 -> 1 start direction arrow when at least 2 points exist
+            if len(pts) >= 2:
                 self._draw_start_direction_arrow(
                     painter,
                     pts[0],
@@ -109,22 +113,27 @@ class CanvasRenderer:
                     emphasized=is_selected or has_issue,
                 )
 
-            point_names = preset.point_names if preset is not None else ("LT", "LB", "RB", "RT")
+            point_names = (
+                preset.point_names
+                if preset is not None
+                else tuple(f"P{k}" for k in range(len(pts)))
+            )
             for k, pt in enumerate(pts):
                 active_pt = is_selected and selected_point_idx == k
                 radius = 5.8 if active_pt else (4.8 if is_selected else 3.5)
-                corner_col = CORNER_COLORS[k % len(CORNER_COLORS)] if is_corners else base_col
+                corner_col = CORNER_COLORS[k % len(CORNER_COLORS)]
                 handle_col = QColor("#ffd166") if active_pt else corner_col
                 border_col = QColor("#ffffff") if (active_pt or is_selected) else QColor("#0f141c")
                 painter.setBrush(QBrush(handle_col))
                 painter.setPen(QPen(border_col, 1.8 if active_pt else 1.2))
                 painter.drawEllipse(pt, radius, radius)
                 if is_selected:
+                    pname = point_names[k] if k < len(point_names) else f"P{k}"
                     painter.setPen(QColor("#fff7df"))
-                    painter.drawText(pt + QPointF(8.0, -7.0), f"{k}: {point_names[k]}")
+                    painter.drawText(pt + QPointF(8.0, -7.0), f"{k}: {pname}")
 
             if show_names or has_issue:
-                tag = self._format_tag(idx_ann, ann, presets, quad_issues)
+                tag = self._format_tag(idx_ann, ann, presets, geom_issues)
                 top_pt = min(pts, key=lambda p: p.y()) + QPointF(0.0, -9.0)
                 rect = painter.fontMetrics().boundingRect(tag).adjusted(-4, -2, 4, 2)
                 rect.moveBottomLeft(top_pt.toPoint())
@@ -141,11 +150,10 @@ class CanvasRenderer:
             presets,
             active_preset_id,
             draft_points,
-            draft_preview_box,
             cursor_image_pos,
         )
 
-        # Draw fullscreen crosshair & zoomed cursor loupe during corner creation / corner drag
+        # Draw fullscreen crosshair & zoomed cursor loupe during point creation / point drag
         if show_loupe and cursor_widget_pos is not None:
             loupe_img_pos = (
                 cursor_image_pos
@@ -169,8 +177,6 @@ class CanvasRenderer:
                 presets=presets,
                 selected_id=selected_id,
                 draft_points=draft_points,
-                draft_preview_box=draft_preview_box,
-                active_preset_id=active_preset_id,
                 is_raw_preview=bool(
                     loupe_raw_preview and exposure_ev > 0.0 and raw_pixmap is not None
                 ),
@@ -204,7 +210,6 @@ class CanvasRenderer:
         if length < 10.0:
             return
         ux, uy = dx / length, dy / length
-        # Emphasize edge 0->1 slightly and draw a compact filled arrowhead at midpoint
         painter.setPen(QPen(color, 2.4 if emphasized else 1.7))
         painter.drawLine(p0, p1)
 
@@ -226,7 +231,7 @@ class CanvasRenderer:
         index: int,
         ann: Annotation,
         presets: PresetRegistry,
-        quad_issues: tuple[str, ...] = (),
+        geom_issues: tuple[str, ...] = (),
     ) -> str:
         prefix = f"{index + 1} · "
         if ann.preset_id not in presets:
@@ -236,18 +241,18 @@ class CanvasRenderer:
             parts: list[str] = []
             if preset.has_selectable_color and ann.color_id < preset.num_colors:
                 parts.append(preset.color_names[ann.color_id])
-            if preset.shape_type == ShapeType.CORNERS and ann.class_id < preset.num_classes:
+            if ann.class_id < preset.num_classes:
                 parts.append(preset.class_names[ann.class_id])
             if not parts:
                 parts.append(preset.color_names[0])
             text = prefix + " / ".join(parts)
             if ann.confidence is not None:
                 text += f" {ann.confidence:.2f}"
-        if "self_intersecting" in quad_issues:
+        if "self_intersecting" in geom_issues:
             text += " · ⚠自交"
-        elif "degenerate" in quad_issues:
+        elif "degenerate" in geom_issues:
             text += " · ⚠退化"
-        elif "wrong_order" in quad_issues:
+        elif "wrong_order" in geom_issues:
             text += " · ⚠点序"
         return text
 
@@ -258,36 +263,33 @@ class CanvasRenderer:
         presets: PresetRegistry,
         active_preset_id: str,
         draft_points: Sequence[tuple[float, float]],
-        draft_preview_box: tuple[tuple[float, float], ...] | None,
         cursor_image_pos: tuple[float, float] | None,
     ) -> None:
-        if not draft_points and draft_preview_box is None:
+        if not draft_points:
             return
 
         preset = presets.get(active_preset_id) if active_preset_id in presets else None
-        is_corners = preset is None or preset.shape_type == ShapeType.CORNERS
-        point_names = preset.point_names if preset is not None else ("LT", "LB", "RB", "RT")
+        point_names = (
+            preset.point_names
+            if preset is not None
+            else tuple(f"P{i}" for i in range(len(draft_points)))
+        )
 
         painter.setPen(QPen(QColor("#ffd166"), 2.0, Qt.PenStyle.DashLine))
         painter.setBrush(Qt.BrushStyle.NoBrush)
 
-        if draft_preview_box is not None:
-            poly = QPolygonF([viewport.image_to_widget(x, y) for x, y in draft_preview_box])
-            painter.drawPolygon(poly)
-
         widget_pts = [viewport.image_to_widget(x, y) for x, y in draft_points]
-        if is_corners and widget_pts:
-            if len(widget_pts) > 1:
-                painter.drawPolyline(QPolygonF(widget_pts))
-            if cursor_image_pos is not None:
-                painter.drawLine(widget_pts[-1], viewport.image_to_widget(*cursor_image_pos))
+        if len(widget_pts) > 1:
+            painter.drawPolyline(QPolygonF(widget_pts))
+        if cursor_image_pos is not None:
+            painter.drawLine(widget_pts[-1], viewport.image_to_widget(*cursor_image_pos))
 
         for idx, pt in enumerate(widget_pts):
-            dot_col = CORNER_COLORS[idx % len(CORNER_COLORS)] if is_corners else QColor("#ffd166")
+            dot_col = CORNER_COLORS[idx % len(CORNER_COLORS)]
             painter.setBrush(QBrush(dot_col))
             painter.setPen(QPen(QColor("#ffffff"), 1.3))
             painter.drawEllipse(pt, 5.0, 5.0)
-            tag = point_names[idx] if is_corners and idx < len(point_names) else "起点"
+            tag = point_names[idx] if idx < len(point_names) else f"P{idx}"
             painter.setPen(QColor("#fff7df"))
             painter.drawText(pt + QPointF(9.0, -9.0), tag)
 
@@ -319,8 +321,6 @@ class CanvasRenderer:
         presets: PresetRegistry,
         selected_id: str | None,
         draft_points: Sequence[tuple[float, float]],
-        draft_preview_box: tuple[tuple[float, float], ...] | None,
-        active_preset_id: str,
         is_raw_preview: bool,
     ) -> None:
         vp = painter.viewport()
@@ -330,7 +330,6 @@ class CanvasRenderer:
         ):
             return
 
-        # Position loupe beside cursor without clipping outside canvas bounds
         lx = cursor_widget_pos.x() + _LOUPE_OFFSET
         ly = cursor_widget_pos.y() + _LOUPE_OFFSET
         if lx + _LOUPE_SIZE + _LOUPE_MARGIN > vp.width():
@@ -354,7 +353,6 @@ class CanvasRenderer:
         painter.setClipRect(loupe_rect)
         painter.fillRect(loupe_rect, QColor("#0d1117"))
 
-        # Crisp nearest-neighbor magnified image patch
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
         img_top_left = img_to_loupe(0.0, 0.0)
         dest_img_rect = QRectF(
@@ -365,42 +363,36 @@ class CanvasRenderer:
         )
         painter.drawPixmap(dest_img_rect, source_pixmap, QRectF(source_pixmap.rect()))
 
-        # Overlay nearby annotation edges & 4-color handles inside the loupe
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         for ann in annotations:
             lpts = [img_to_loupe(x, y) for x, y in ann.points]
             preset = presets.get(ann.preset_id) if ann.preset_id in presets else None
-            is_corners = preset is None or preset.shape_type == ShapeType.CORNERS
+            is_closed = preset.closed if preset is not None else True
             base_col = annotation_color(ann.color_id, ann.preset_id)
             painter.setPen(QPen(base_col, 1.8 if ann.id == selected_id else 1.2))
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawPolygon(QPolygonF(lpts))
+            if len(lpts) >= 3 and is_closed:
+                painter.drawPolygon(QPolygonF(lpts))
+            elif len(lpts) >= 2:
+                painter.drawPolyline(QPolygonF(lpts))
             for k, lp in enumerate(lpts):
-                col = CORNER_COLORS[k % len(CORNER_COLORS)] if is_corners else base_col
+                col = CORNER_COLORS[k % len(CORNER_COLORS)]
                 painter.setBrush(QBrush(col))
                 painter.setPen(QPen(QColor("#ffffff"), 1.0))
                 painter.drawEllipse(lp, 3.6, 3.6)
 
-        if draft_preview_box is not None:
-            painter.setPen(QPen(QColor("#ffd166"), 1.6, Qt.PenStyle.DashLine))
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawPolygon(QPolygonF([img_to_loupe(x, y) for x, y in draft_preview_box]))
         if draft_points:
-            preset = presets.get(active_preset_id) if active_preset_id in presets else None
-            is_corners = preset is None or preset.shape_type == ShapeType.CORNERS
             lpts = [img_to_loupe(x, y) for x, y in draft_points]
             painter.setPen(QPen(QColor("#ffd166"), 1.6, Qt.PenStyle.DashLine))
-            if is_corners and len(lpts) > 1:
+            if len(lpts) > 1:
                 painter.drawPolyline(QPolygonF(lpts))
-            if is_corners:
-                painter.drawLine(lpts[-1], QPointF(center_x, center_y))
+            painter.drawLine(lpts[-1], QPointF(center_x, center_y))
             for k, lp in enumerate(lpts):
-                col = CORNER_COLORS[k % len(CORNER_COLORS)] if is_corners else QColor("#ffd166")
+                col = CORNER_COLORS[k % len(CORNER_COLORS)]
                 painter.setBrush(QBrush(col))
                 painter.setPen(QPen(QColor("#ffffff"), 1.0))
                 painter.drawEllipse(lp, 3.8, 3.8)
 
-        # Center reticle inside loupe (exact 1-image-pixel box at high zoom)
         reticle_col = QColor("#38bdf8") if precision_aim else QColor(255, 209, 102, 220)
         box_half = max(3.0, 0.5 * loupe_zoom) if loupe_zoom >= 8.0 else 3.0
         gap = box_half + 2.0
@@ -414,7 +406,6 @@ class CanvasRenderer:
             QRectF(center_x - box_half, center_y - box_half, 2.0 * box_half, 2.0 * box_half)
         )
 
-        # Compact coordinate, zoom & precision/raw footer
         footer = QRectF(lx, ly + view_h, _LOUPE_SIZE, footer_h)
         painter.fillRect(footer, QColor(12, 16, 23, 225))
         footer_font = QFont()
@@ -434,7 +425,6 @@ class CanvasRenderer:
         painter.drawText(footer, Qt.AlignmentFlag.AlignCenter, " · ".join(tags))
         painter.restore()
 
-        # Crisp border around loupe window
         border_col = (
             QColor("#38bdf8")
             if precision_aim

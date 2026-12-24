@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Any
 
 from ..domain.exposure import validate_exposure_ev
-from ..domain.models import BoxDrawMode
 from ..domain.validators import validate_finite_float, validate_int, validate_probability
 
 
@@ -17,7 +16,7 @@ class InferenceSettings:
     """Full-tier inference parameters (ignored gracefully in Lite tier)."""
 
     backend: str = "auto"  # auto | openvino | onnxruntime
-    adapter: str = "auto"  # auto | armor_v2_11col | v8n_0726 | shenzhen_0526
+    adapter: str = "auto"  # auto | any registered built-in or external plugin adapter_id
     model_path: str = ""
     input_width: int = 640
     input_height: int = 640
@@ -44,10 +43,8 @@ class InferenceSettings:
     def validate(self) -> None:
         if self.backend not in ("auto", "openvino", "onnxruntime"):
             raise ValueError("inference.backend 必须为 auto、openvino 或 onnxruntime")
-        if self.adapter not in ("auto", "armor_v2_11col", "v8n_0726", "shenzhen_0526"):
-            raise ValueError(
-                "inference.adapter 必须为 auto、armor_v2_11col、v8n_0726 或 shenzhen_0526"
-            )
+        if not isinstance(self.adapter, str) or not self.adapter.strip():
+            raise ValueError("inference.adapter 必须是非空插件 ID 或 auto")
         validate_int(self.input_width, "inference.input_width", 1)
         validate_int(self.input_height, "inference.input_height", 1)
         validate_probability(self.confidence, "inference.confidence")
@@ -74,8 +71,7 @@ class AppSettings:
     """Top-level persistent application settings."""
 
     schema_version: int = 2
-    active_preset_id: str = "armor_v2"
-    box_draw_mode: str = BoxDrawMode.TWO_CLICKS.value
+    active_preset_id: str = "rm_armor"
     allow_out_of_bounds: bool = True
     show_names: bool = True
     show_loupe: bool = True
@@ -89,8 +85,6 @@ class AppSettings:
     inference: InferenceSettings = field(default_factory=InferenceSettings)
 
     def validate(self) -> None:
-        if self.box_draw_mode not in (BoxDrawMode.TWO_CLICKS.value, BoxDrawMode.DRAG.value):
-            raise ValueError("box_draw_mode 必须为 two_clicks 或 drag")
         self.offline_exposure_ev = validate_exposure_ev(
             self.offline_exposure_ev, "offline_exposure_ev"
         )
@@ -136,12 +130,9 @@ class AppSettings:
         if "class_aware" in data and "class_aware_nms" not in inf_kwargs:
             inf_kwargs["class_aware_nms"] = bool(data["class_aware"])
 
-        active_preset = data.get("active_preset_id") or data.get("annotation_preset") or "armor_v2"
+        active_preset = data.get("active_preset_id") or data.get("annotation_preset") or "rm_armor"
         if data.get("shenzhen_0526_labels"):
-            active_preset = "armor_shenzhen_0526"
-        box_mode = (
-            data.get("box_draw_mode") or data.get("box_method") or BoxDrawMode.TWO_CLICKS.value
-        )
+            active_preset = "rm_armor"
         custom_presets = data.get("custom_presets", {})
         if not isinstance(custom_presets, dict):
             raise ValueError("custom_presets 必须是 JSON 对象")
@@ -149,7 +140,6 @@ class AppSettings:
         settings = cls(
             schema_version=2,
             active_preset_id=str(active_preset),
-            box_draw_mode=str(box_mode),
             allow_out_of_bounds=bool(data.get("allow_out_of_bounds", True)),
             show_names=bool(data.get("show_names", True)),
             show_loupe=bool(data.get("show_loupe", True)),

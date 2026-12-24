@@ -1,4 +1,4 @@
-"""Adapter for legacy v8n-0726 custom head (`[1, 21, 6300]` or `[1, 6300, 21]`)."""
+"""Plugin adapter for legacy v8n-0726 custom head (`[1, 21, 6300]` or `[1, 6300, 21]`)."""
 
 from __future__ import annotations
 
@@ -10,6 +10,20 @@ from ....domain.models import Annotation, AnnotationSource
 from ....domain.presets import PresetSpec
 from ..nms import nms_quads
 from ..preprocess import PreprocessMeta, prepare_blob
+from .label_mapping import map_color_and_class
+
+_V8N_COLORS = ("蓝", "红", "白", "紫")
+_V8N_CLASSES = (
+    "哨兵",
+    "英雄",
+    "工程",
+    "3号步兵",
+    "4号步兵",
+    "5号步兵",
+    "前哨站",
+    "基地(底部)",
+    "基地(顶部)",
+)
 
 
 def _sigmoid(x: np.ndarray) -> np.ndarray:
@@ -20,7 +34,22 @@ class V8n0726Adapter:
     """Decodes legacy 4-color + 9-class + 4-corner custom head models."""
 
     adapter_id: str = "v8n_0726"
-    default_preset_id: str = "armor_corners"
+    display_name: str = "旧 v8n-0726 (21 通道)"
+    description: str = (
+        "旧 v8n-0726 · 颜色 0:4 / 类别 4:13 / 点位 13:21\n"
+        "自动按类别名称映射到当前预设并还原原图像素坐标"
+    )
+    default_preset_id: str = "rm_armor"
+    supports_custom_geometry: bool = True
+    provided_presets: tuple[PresetSpec, ...] = ()
+
+    def can_decode(self, raw_output: np.ndarray, metadata: dict[str, str]) -> bool:
+        del metadata
+        return (
+            raw_output.ndim == 3
+            and raw_output.shape[0] == 1
+            and (raw_output.shape[1] == 21 or raw_output.shape[2] == 21)
+        )
 
     def preprocess(
         self,
@@ -49,6 +78,8 @@ class V8n0726Adapter:
     ) -> list[Annotation]:
         if raw_output.ndim != 3 or raw_output.shape[0] != 1:
             raise ValueError(f"Expected 3D batch=1 output for v8n_0726, got {raw_output.shape}")
+        if preset.num_points != 4:
+            return []
 
         arr = raw_output[0]
         if arr.shape[0] == 21 and arr.shape[1] != 21:
@@ -84,12 +115,7 @@ class V8n0726Adapter:
         class_aware = bool(config.get("class_aware_nms", True))
         out_coords = str(config.get("output_coordinates", "input"))
 
-        valid = (
-            np.isfinite(rows).all(axis=1)
-            & (scores >= conf_thres)
-            & (color_ids < preset.num_colors)
-            & (class_ids < preset.num_classes)
-        )
+        valid = np.isfinite(rows).all(axis=1) & (scores >= conf_thres)
         if not valid.any():
             return []
 
@@ -104,14 +130,22 @@ class V8n0726Adapter:
         groups = (f_colors * 100 + f_classes) if class_aware else None
         kept = nms_quads(pts, f_scores, iou_threshold=iou_thres, group_keys=groups)
 
-        return [
-            Annotation(
-                preset_id=preset.preset_id,
-                color_id=int(f_colors[i]),
-                class_id=int(f_classes[i]),
-                points=tuple((float(x), float(y)) for x, y in pts[i]),
-                confidence=min(max(float(f_scores[i]), 0.0), 1.0),
-                source=AnnotationSource.MODEL,
+        results: list[Annotation] = []
+        for i in kept:
+            mapped = map_color_and_class(
+                int(f_colors[i]), int(f_classes[i]), _V8N_COLORS, _V8N_CLASSES, preset
             )
-            for i in kept
-        ]
+            if mapped is None:
+                continue
+            color_id, class_id = mapped
+            results.append(
+                Annotation(
+                    preset_id=preset.preset_id,
+                    color_id=color_id,
+                    class_id=class_id,
+                    points=tuple((float(x), float(y)) for x, y in pts[i]),
+                    confidence=min(max(float(f_scores[i]), 0.0), 1.0),
+                    source=AnnotationSource.MODEL,
+                )
+            )
+        return results

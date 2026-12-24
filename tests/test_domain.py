@@ -1,4 +1,4 @@
-"""Pure domain unit tests for geometry, extensible presets, and validation."""
+"""Pure domain unit tests for arbitrary K-point geometry, extensible presets, and exposure."""
 
 from __future__ import annotations
 
@@ -11,36 +11,48 @@ from armor_labeler.domain import (
     Annotation,
     PresetRegistry,
     PresetSpec,
-    ShapeType,
     apply_offline_exposure,
     auto_order_corners,
-    box_points,
+    auto_order_points,
     build_exposure_lut,
     clamp_exposure_ev,
     exposure_gain,
     has_out_of_bounds_points,
-    is_axis_aligned_box,
+    hit_test_ordered_points,
     is_canonical_corner_order,
+    is_polygon_self_intersecting,
     is_quad_self_intersecting,
-    move_box_corner,
     point_in_polygon,
     reverse_corners_order,
     rotate_corners_start,
     validate_exposure_ev,
+    validate_points_geometry,
     validate_quad_geometry,
 )
 from armor_labeler.infrastructure.platform.paths import bundled_configs_dir
 
 
-def test_box_geometry_and_corner_drag_preserves_rectangle():
-    pts = box_points((120.0, 90.0), (20.0, 10.0))
-    assert pts == ((20.0, 10.0), (20.0, 90.0), (120.0, 90.0), (120.0, 10.0))
-    assert is_axis_aligned_box(pts)
+def test_arbitrary_k_ordered_points_geometry_and_validation():
+    # K=5 pentagon (e.g. energy rune or future 5-point armor)
+    pentagon = ((20.0, 20.0), (15.0, 70.0), (60.0, 100.0), (110.0, 70.0), (95.0, 20.0))
+    assert not is_polygon_self_intersecting(pentagon, closed=True)
+    assert validate_points_geometry(pentagon, closed=True) == ()
+    assert hit_test_ordered_points(60.0, 60.0, pentagon, closed=True)
 
-    # Move LT (index 0) across opposite RB (120, 90) -> still yields canonical LT/LB/RB/RT box
-    moved = move_box_corner(pts, 0, (160.0, 140.0))
-    assert moved == ((120.0, 90.0), (120.0, 140.0), (160.0, 140.0), (160.0, 90.0))
-    assert is_axis_aligned_box(moved)
+    # Scrambled self-intersecting 5-point polygon gets detected and untangled by auto_order_points
+    crossed_5 = (pentagon[0], pentagon[2], pentagon[4], pentagon[1], pentagon[3])
+    assert is_polygon_self_intersecting(crossed_5, closed=True)
+    assert "self_intersecting" in validate_points_geometry(crossed_5, closed=True)
+    untangled = auto_order_points(crossed_5)
+    assert len(untangled) == 5
+    assert not is_polygon_self_intersecting(untangled, closed=True)
+
+    # K=2 open segment & K=1 single keypoint
+    seg = ((10.0, 20.0), (90.0, 20.0))
+    assert validate_points_geometry(seg, closed=False) == ()
+    assert hit_test_ordered_points(50.0, 22.0, seg, closed=False, edge_tolerance=5.0)
+    assert not hit_test_ordered_points(50.0, 40.0, seg, closed=False, edge_tolerance=5.0)
+    assert validate_points_geometry(((42.0, 24.0),), closed=False) == ()
 
 
 def test_corner_order_rotation_and_reversal():
@@ -54,39 +66,43 @@ def test_corner_order_rotation_and_reversal():
     )
 
 
-def test_extensible_preset_has_no_legacy_class_or_color_ceiling():
+def test_extensible_k_point_preset_has_no_point_class_or_color_ceiling():
     registry = PresetRegistry()
     registry.load_directory(bundled_configs_dir() / "presets")
+    assert "rm_armor" in registry
+    # Legacy presets remain resolvable for lossless loading while hidden from visible UI
     assert "armor_v2" in registry
-    assert "bbox_two_color" in registry
-    assert "bbox_single" in registry
+    assert "armor_shenzhen_0526" in registry
+    visible_ids = {p.preset_id for p in registry.visible()}
+    assert visible_ids == {"rm_armor"}
 
-    # Register custom preset exceeding legacy 4-color / 9-class limits
+    # Register custom 6-point, 5-color, 12-class preset
     custom = PresetSpec(
-        preset_id="custom_12cls_5col",
-        name="Custom Task",
-        shape_type=ShapeType.CORNERS,
+        preset_id="custom_6pt_12cls_5col",
+        name="Custom 6-Point Task",
         color_names=("c0", "c1", "c2", "c3", "c4"),
         class_names=tuple(f"k{i}" for i in range(12)),
+        point_names=("P0", "P1", "P2", "P3", "P4", "P5"),
+        closed=True,
     )
     registry.register(custom)
 
     ann = Annotation(
-        preset_id="custom_12cls_5col",
+        preset_id="custom_6pt_12cls_5col",
         color_id=4,
         class_id=11,
-        points=((1.0, 2.0), (1.0, 20.0), (30.0, 20.0), (30.0, 2.0)),
+        points=((1.0, 2.0), (1.0, 20.0), (15.0, 30.0), (30.0, 20.0), (30.0, 2.0), (15.0, 0.0)),
     )
     ann.validate_against(custom)
 
-    bad_bbox = Annotation(
-        preset_id="bbox_single",
+    wrong_count = Annotation(
+        preset_id="custom_6pt_12cls_5col",
         color_id=0,
         class_id=0,
-        points=((10.0, 10.0), (15.0, 50.0), (60.0, 50.0), (60.0, 10.0)),  # non-rectangular
+        points=((10.0, 10.0), (15.0, 50.0), (60.0, 50.0), (60.0, 10.0)),
     )
-    with pytest.raises(ValueError, match="axis-aligned"):
-        bad_bbox.validate_against(registry.get("bbox_single"))
+    with pytest.raises(ValueError, match="expects 6"):
+        wrong_count.validate_against(custom)
 
 
 def test_offline_exposure_gain_non_destructive_and_bounds():

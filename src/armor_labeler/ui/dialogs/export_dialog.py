@@ -1,4 +1,4 @@
-"""Dialog configuring zero-copy dataset export options."""
+"""Dialog configuring zero-copy ordered-point dataset export options."""
 
 from __future__ import annotations
 
@@ -22,12 +22,12 @@ from ...domain.models import ExportFormat
 
 
 class ExportDialog(QDialog):
-    """Collects output directory, corner label format, and review filter before export."""
+    """Collects output directory, point format, and review filter before export."""
 
     def __init__(self, default_output_parent: Path, parent: QWidget | None = None):
         super().__init__(parent)
         self.setWindowTitle("导出训练数据集 (不拷贝原图)")
-        self.resize(460, 210)
+        self.resize(480, 210)
 
         layout = QFormLayout(self)
 
@@ -41,12 +41,14 @@ class ExportDialog(QDialog):
 
         self.format_combo = QComboBox()
         self.format_combo.addItem(
-            "自定义 10 列原图像素 (直连 model_train_v2)", ExportFormat.CUSTOM_10COL
+            "自定义原图像素 (2+2K 列，4点即 10 列)",
+            ExportFormat.CUSTOM_POINTS,
         )
         self.format_combo.addItem(
-            "标准 YOLO-Pose 17 列 (归一化，禁止图外点)", ExportFormat.YOLO_POSE
+            "标准 YOLO-Pose (5+3K 列归一化，禁止图外点)",
+            ExportFormat.YOLO_POSE,
         )
-        layout.addRow("角点导出格式:", self.format_combo)
+        layout.addRow("关键点格式:", self.format_combo)
 
         self.reviewed_cb = QCheckBox("仅导出已复核图片")
         self.reviewed_cb.setChecked(True)

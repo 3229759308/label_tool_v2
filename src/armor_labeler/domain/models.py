@@ -1,4 +1,4 @@
-"""Core domain entities for annotations, image documents, and export results."""
+"""Core domain entities for ordered-point annotations, image documents, and export results."""
 
 from __future__ import annotations
 
@@ -8,9 +8,8 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from .geometry import is_axis_aligned_box
-from .presets import PresetSpec, ShapeType
-from .validators import validate_four_points, validate_int, validate_probability
+from .presets import PresetSpec
+from .validators import validate_int, validate_ordered_points, validate_probability
 
 SCHEMA_VERSION = 2
 IMAGE_EXTENSIONS: frozenset[str] = frozenset(
@@ -25,11 +24,6 @@ class AnnotationSource(StrEnum):
     MODEL = "model"
 
 
-class BoxDrawMode(StrEnum):
-    TWO_CLICKS = "two_clicks"
-    DRAG = "drag"
-
-
 class ReviewStatus(StrEnum):
     UNSAVED = "unsaved"
     PENDING = "pending"
@@ -38,14 +32,13 @@ class ReviewStatus(StrEnum):
 
 
 class ExportFormat(StrEnum):
-    CUSTOM_10COL = "custom-head-pixels"
+    CUSTOM_POINTS = "custom-head-pixels"
     YOLO_POSE = "yolo-pose"
-    YOLO_DETECT = "yolo-detect"
 
 
 @dataclass(frozen=True, slots=True)
 class Annotation:
-    """Immutable single annotation instance in original image pixel coordinates."""
+    """Immutable ordered-keypoint annotation in original image pixel coordinates."""
 
     preset_id: str
     color_id: int
@@ -62,7 +55,7 @@ class Annotation:
             raise ValueError("preset_id must be a non-empty string")
         object.__setattr__(self, "color_id", validate_int(self.color_id, "color_id", 0))
         object.__setattr__(self, "class_id", validate_int(self.class_id, "class_id", 0))
-        object.__setattr__(self, "points", validate_four_points(self.points))
+        object.__setattr__(self, "points", validate_ordered_points(self.points))
         if self.confidence is not None:
             object.__setattr__(
                 self, "confidence", validate_probability(self.confidence, "confidence")
@@ -71,13 +64,13 @@ class Annotation:
             object.__setattr__(self, "source", AnnotationSource(str(self.source)))
 
     def validate_against(self, preset: PresetSpec) -> None:
-        """Verify class/color bounds and rectangle invariant against a PresetSpec."""
+        """Verify class/color bounds and ordered point count against a PresetSpec."""
         validate_int(self.color_id, "color_id", 0, preset.num_colors - 1)
         validate_int(self.class_id, "class_id", 0, preset.num_classes - 1)
-        if preset.shape_type == ShapeType.BBOX and not is_axis_aligned_box(self.points):
+        if len(self.points) != preset.num_points:
             raise ValueError(
-                f"Annotation '{self.id}' uses bbox preset '{preset.preset_id}' "
-                "but points are not an axis-aligned rectangle in LT/LB/RB/RT order"
+                f"Annotation '{self.id}' has {len(self.points)} points, "
+                f"but preset '{preset.preset_id}' expects {preset.num_points}"
             )
 
     def with_updates(self, **changes: Any) -> Annotation:

@@ -1,8 +1,0 @@
-{
-  "preset_id": "armor_v2",
-  "name": "角点 · 装甲板 (v2)",
-  "shape_type": "corners",
-  "color_names": ["蓝", "红", "暗"],
-  "class_names": ["3 号步兵", "前哨站"],
-  "point_names": ["LT", "LB", "RB", "RT"]
-}

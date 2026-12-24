@@ -1,4 +1,4 @@
-"""Right inspector panel: target list, color/class attributes (plus new defaults), 3-decimal coords."""
+"""Right inspector panel: target list, color/class attributes, dynamic K-point 3-decimal table."""
 
 from __future__ import annotations
 
@@ -20,19 +20,19 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ...domain.geometry import validate_quad_geometry
+from ...domain.geometry import validate_points_geometry
 from ...domain.models import Annotation
-from ...domain.presets import PresetRegistry, ShapeType
+from ...domain.presets import PresetRegistry
 from ..theme import annotation_color
 
 
 class InspectorPanel(QWidget):
-    """Displays target list, independent color/class, 3-decimal 4-corner table, and review toggles."""
+    """Displays target list, independent color/class, dynamic K-point table, and review toggles."""
 
     target_selected = Signal(object)  # annotation_id | None
     color_changed = Signal(int)
     class_changed = Signal(int)
-    point_edited = Signal(int, float, float)  # (corner_idx, x, y)
+    point_edited = Signal(int, float, float)  # (point_idx, x, y)
     rotate_start_clicked = Signal()
     reverse_order_clicked = Signal()
     auto_order_clicked = Signal()
@@ -47,7 +47,7 @@ class InspectorPanel(QWidget):
         super().__init__(parent)
         self.presets = presets
         self._updating = False
-        self._active_preset_id: str = presets.all()[0].preset_id
+        self._active_preset_id: str = presets.visible()[0].preset_id
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(6, 6, 6, 6)
@@ -83,25 +83,12 @@ class InspectorPanel(QWidget):
         self.geometry_warning_label.setVisible(False)
         layout.addWidget(self.geometry_warning_label)
 
-        self.coord_table = QTableWidget(4, 2)
+        self.coord_table = QTableWidget(0, 2)
         self.coord_table.setHorizontalHeaderLabels(["X / px", "Y / px"])
-        self.coord_table.setVerticalHeaderLabels(["0 LT", "1 LB", "2 RB", "3 RT"])
-        self.coord_table.setMaximumHeight(176)
+        self.coord_table.setMaximumHeight(220)
         self.coord_table.horizontalHeader().setStretchLastSection(True)
         self._spin_boxes: list[tuple[QDoubleSpinBox, QDoubleSpinBox]] = []
-        for idx in range(4):
-            sx = QDoubleSpinBox()
-            sy = QDoubleSpinBox()
-            for sp in (sx, sy):
-                sp.setRange(-1e7, 1e7)
-                sp.setDecimals(3)
-                sp.setSingleStep(1.0)
-                sp.setKeyboardTracking(False)
-            sx.valueChanged.connect(lambda _v, i=idx: self._on_spin_changed(i))
-            sy.valueChanged.connect(lambda _v, i=idx: self._on_spin_changed(i))
-            self.coord_table.setCellWidget(idx, 0, sx)
-            self.coord_table.setCellWidget(idx, 1, sy)
-            self._spin_boxes.append((sx, sy))
+        self._ensure_coord_rows(4)
         layout.addWidget(self.coord_table)
 
         order_row = QHBoxLayout()
@@ -110,7 +97,7 @@ class InspectorPanel(QWidget):
         self.reverse_btn = QPushButton("反转点序")
         self.reverse_btn.clicked.connect(self.reverse_order_clicked.emit)
         self.auto_order_btn = QPushButton("自动重排 [O]")
-        self.auto_order_btn.setToolTip("按几何位置一键修正为标准 LT→LB→RB→RT 点序 (快捷键 O)")
+        self.auto_order_btn.setToolTip("按几何位置一键修正为标准有序点顺序 (快捷键 O)")
         self.auto_order_btn.clicked.connect(self.auto_order_clicked.emit)
         order_row.addWidget(self.rotate_btn)
         order_row.addWidget(self.reverse_btn)
@@ -139,7 +126,7 @@ class InspectorPanel(QWidget):
         self.show_loupe_cb = QCheckBox("放大镜与十字准星 [L]")
         self.show_loupe_cb.setChecked(True)
         self.show_loupe_cb.setToolTip(
-            "新建或拖拽角点时显示全屏十字准星与自适应放大镜（默认 10×，至少为画布 3×）；\n"
+            "新建或拖拽关键点时显示全屏十字准星与自适应放大镜（默认 10×，至少为画布 3×）；\n"
             "• 按住 Shift：狙击降速，放大镜内 1:1 像素手感精细瞄准\n"
             "• Ctrl+滚轮：自由调节放大镜倍率（4× ~ 32×）\n"
             "• 按住 Alt：曝光增强时临时查看原图亮度"
@@ -160,6 +147,25 @@ class InspectorPanel(QWidget):
 
         self._sync_target_state(None, (0, 0))
 
+    def _ensure_coord_rows(self, count: int) -> None:
+        if len(self._spin_boxes) == count:
+            return
+        self.coord_table.setRowCount(count)
+        self._spin_boxes.clear()
+        for idx in range(count):
+            sx = QDoubleSpinBox()
+            sy = QDoubleSpinBox()
+            for sp in (sx, sy):
+                sp.setRange(-1e7, 1e7)
+                sp.setDecimals(3)
+                sp.setSingleStep(1.0)
+                sp.setKeyboardTracking(False)
+            sx.valueChanged.connect(lambda _v, i=idx: self._on_spin_changed(i))
+            sy.valueChanged.connect(lambda _v, i=idx: self._on_spin_changed(i))
+            self.coord_table.setCellWidget(idx, 0, sx)
+            self.coord_table.setCellWidget(idx, 1, sy)
+            self._spin_boxes.append((sx, sy))
+
     def set_targets(
         self,
         annotations: Sequence[Annotation],
@@ -173,17 +179,14 @@ class InspectorPanel(QWidget):
             parts: list[str] = []
             if preset.has_selectable_color and ann.color_id < preset.num_colors:
                 parts.append(preset.color_names[ann.color_id])
-            if preset.shape_type == ShapeType.CORNERS and ann.class_id < preset.num_classes:
+            if ann.class_id < preset.num_classes:
                 parts.append(preset.class_names[ann.class_id])
             if not parts:
                 parts.append(preset.color_names[0])
-            shape_tag = "方框" if preset.shape_type == ShapeType.BBOX else "角点"
-            warn_prefix = (
-                "⚠ "
-                if preset.shape_type == ShapeType.CORNERS and validate_quad_geometry(ann.points)
-                else ""
+            warn_prefix = "⚠ " if validate_points_geometry(ann.points, closed=preset.closed) else ""
+            item = QListWidgetItem(
+                f"{warn_prefix}{i + 1} · {' / '.join(parts)} · {len(ann.points)}点"
             )
-            item = QListWidgetItem(f"{warn_prefix}{i + 1} · {' / '.join(parts)} · {shape_tag}")
             item.setData(Qt.ItemDataRole.UserRole, ann.id)
             item.setForeground(annotation_color(ann.color_id, ann.preset_id))
             self.targets_list.addItem(item)
@@ -195,15 +198,12 @@ class InspectorPanel(QWidget):
     def set_active_preset(self, preset_id: str, defaults: tuple[int, int]) -> None:
         self._active_preset_id = preset_id
         preset = self.presets.get(preset_id)
-        if preset_id == "bbox_single":
-            self.preset_hint.setText("单目标框：只需画框，导出为单类别 YOLO 检测格式。")
-        elif preset.shape_type == ShapeType.BBOX:
-            self.preset_hint.setText("双色方框：蓝/红二选一，输出 color_id cx cy w h（归一化）。")
-        else:
-            self.preset_hint.setText(
-                f"角点预设（{preset.name}）：独立颜色、类别与 4 原图像素角点，支持 10 列 TXT 或 YOLO-Pose 导出。"
-            )
-        # Refresh combos when no target is selected
+        cols = 2 + 2 * preset.num_points
+        pose_cols = 5 + 3 * preset.num_points
+        self.preset_hint.setText(
+            f"有序关键点预设（{preset.name}）：{preset.num_points} 点原图像素坐标，"
+            f"支持 {cols} 列原图像素 TXT 或 {pose_cols} 列 YOLO-Pose 导出。"
+        )
         if self.targets_list.currentRow() < 0:
             self._sync_target_state(None, defaults)
 
@@ -226,7 +226,7 @@ class InspectorPanel(QWidget):
         self._updating = True
         preset_id = ann.preset_id if ann is not None else self._active_preset_id
         preset = self.presets.get(preset_id)
-        is_corners = preset.shape_type == ShapeType.CORNERS
+        num_points = len(ann.points) if ann is not None else preset.num_points
 
         self.color_combo.clear()
         for idx, name in enumerate(preset.color_names):
@@ -237,26 +237,30 @@ class InspectorPanel(QWidget):
         self.class_combo.clear()
         for idx, name in enumerate(preset.class_names):
             self.class_combo.addItem(f"{idx} · {name}", idx)
-        self.class_label.setVisible(is_corners and preset.has_selectable_class)
-        self.class_combo.setVisible(is_corners and preset.has_selectable_class)
+        self.class_label.setVisible(preset.has_selectable_class)
+        self.class_combo.setVisible(preset.has_selectable_class)
 
-        self.coord_table.setVerticalHeaderLabels(
-            [f"{i} {name}" for i, name in enumerate(preset.point_names)]
-        )
+        self._ensure_coord_rows(num_points)
+        labels = [
+            f"{i} {preset.point_names[i] if i < preset.num_points else f'P{i}'}"
+            for i in range(num_points)
+        ]
+        self.coord_table.setVerticalHeaderLabels(labels)
 
         has_ann = ann is not None
+        can_reorder = has_ann and num_points >= 3
         self.dup_btn.setEnabled(has_ann)
         self.del_btn.setEnabled(has_ann)
-        self.rotate_btn.setEnabled(has_ann and is_corners)
-        self.reverse_btn.setEnabled(has_ann and is_corners)
-        self.auto_order_btn.setEnabled(has_ann and is_corners)
+        self.rotate_btn.setEnabled(has_ann and num_points >= 2)
+        self.reverse_btn.setEnabled(can_reorder)
+        self.auto_order_btn.setEnabled(can_reorder)
 
         if ann is not None:
             self.color_combo.setCurrentIndex(min(ann.color_id, preset.num_colors - 1))
             self.class_combo.setCurrentIndex(min(ann.class_id, preset.num_classes - 1))
             score = f" · score {ann.confidence:.4f}" if ann.confidence is not None else ""
             self.details_label.setText(f"{preset.name} · {ann.source.value}{score} · {ann.id[:8]}")
-            issues = validate_quad_geometry(ann.points) if is_corners else ()
+            issues = validate_points_geometry(ann.points, closed=preset.closed)
             if issues:
                 self.geometry_warning_label.setText(self._format_geometry_warning(issues))
                 self.geometry_warning_label.setVisible(True)
@@ -266,11 +270,10 @@ class InspectorPanel(QWidget):
             def_col, def_cls = defaults
             self.color_combo.setCurrentIndex(min(max(0, def_col), preset.num_colors - 1))
             self.class_combo.setCurrentIndex(min(max(0, def_cls), preset.num_classes - 1))
-            hint = "仅需画目标框。" if preset_id == "bbox_single" else "下方属性作为新建默认值。"
-            self.details_label.setText(f"新建预设：{preset.name}；{hint}")
+            self.details_label.setText(f"新建预设：{preset.name}；下方属性作为新建默认值。")
             self.geometry_warning_label.setVisible(False)
 
-        for idx in range(4):
+        for idx in range(num_points):
             sx, sy = self._spin_boxes[idx]
             sx.setEnabled(has_ann)
             sy.setEnabled(has_ann)
@@ -304,7 +307,7 @@ class InspectorPanel(QWidget):
     def _format_geometry_warning(issues: tuple[str, ...]) -> str:
         reasons: list[str] = []
         if "self_intersecting" in issues:
-            reasons.append("四边形自交")
+            reasons.append("多边形自交")
         if "degenerate" in issues:
             reasons.append("面积过小或顶点重合")
         if "wrong_order" in issues:

@@ -1,8 +1,0 @@
-{
-  "preset_id": "bbox_single",
-  "name": "方框 · 单目标",
-  "shape_type": "bbox",
-  "color_names": ["目标"],
-  "class_names": ["目标"],
-  "point_names": ["LT", "LB", "RB", "RT"]
-}

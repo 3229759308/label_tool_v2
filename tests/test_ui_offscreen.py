@@ -14,7 +14,7 @@ from PySide6.QtGui import QKeyEvent, QMouseEvent
 from PySide6.QtWidgets import QApplication
 
 from armor_labeler.capabilities import detect_capabilities
-from armor_labeler.domain import BoxDrawMode
+from armor_labeler.domain import PresetSpec
 from armor_labeler.main import build_parser, create_main_window
 from armor_labeler.ui.dialogs import ConfigDialog
 
@@ -42,11 +42,12 @@ def test_lite_tier_mounts_without_inference_panel(qapp, tmp_path: Path, monkeypa
     cfg_path = tmp_path / "settings.json"
     parser = build_parser()
 
-    # Lite mode: inference_panel must NOT be mounted, manual panels & labels switcher present
+    # Lite mode: inference_panel must NOT be mounted, single default schema hides preset dropdown
     monkeypatch.setenv("ARMOR_LABELER_FORCE_LITE", "1")
     lite_win = create_main_window(parser.parse_args(["--config", str(cfg_path)]))
     assert lite_win.inference_panel is None
     assert "[LITE]" in lite_win.windowTitle()
+    assert not lite_win.toolbar_panel.preset_combo.isVisibleTo(lite_win.toolbar_panel)
     assert lite_win.file_panel.change_labels_btn is not None
     assert lite_win.inspector_panel.targets_list is not None
     assert lite_win.inspector_panel.show_names_cb.isChecked()
@@ -63,12 +64,13 @@ def test_full_tier_mounts_inference_panel(qapp, tmp_path: Path, monkeypatch):
     cfg_path = tmp_path / "settings.json"
     parser = build_parser()
 
-    # Full mode: inference_panel MUST be mounted with preprocess, output_space & single_mode controls
+    # Full mode: inference_panel MUST be mounted with dynamic adapter list & single_mode controls
     full_win = create_main_window(parser.parse_args(["--config", str(cfg_path)]))
     assert full_win.inference_panel is not None
     assert full_win.inference_panel.preprocess_combo.count() == 2
     assert full_win.inference_panel.output_space_combo.count() == 2
     assert full_win.inference_panel.single_mode_combo.count() == 2
+    assert full_win.inference_panel.adapter_combo.count() >= 4  # auto + 3 built-in plugins
     assert full_win.inference_panel.single_mode_combo.currentData() == "dedup_append"
     assert "[FULL]" in full_win.windowTitle()
 
@@ -137,18 +139,27 @@ def test_canvas_corners_bbox_defaults_review_reset_and_config_dialog(
     win.undo()
     assert win.current_doc.reviewed
 
-    # 3. Switch to bbox_two_color + drag mode and create a box
-    win.toolbar_panel.set_preset("bbox_two_color")
-    win.toolbar_panel.set_box_mode(BoxDrawMode.DRAG.value)
+    # 3. Register a custom 5-point preset and verify dynamic 5-click creation + 5-row inspector table
+    five_pt = PresetSpec(
+        preset_id="rune_5pt",
+        name="5点有序目标",
+        color_names=("蓝", "红"),
+        class_names=("目标",),
+        point_names=("R", "LT", "LB", "RB", "RT"),
+    )
+    win.presets.register(five_pt)
+    win.toolbar_panel.refresh_presets("rune_5pt")
     win._start_new_annotation()
-    drag_tool = win.canvas._active_tool
-    p1 = win.canvas.viewport.image_to_widget(180.0, 50.0)
-    p2 = win.canvas.viewport.image_to_widget(260.0, 140.0)
-    drag_tool.on_mouse_press(win.canvas, p1, Qt.MouseButton.LeftButton)
-    drag_tool.on_mouse_move(win.canvas, p2)
-    drag_tool.on_mouse_release(win.canvas, p2, Qt.MouseButton.LeftButton)
+    pts_5 = [(200.0, 90.0), (180.0, 50.0), (180.0, 140.0), (260.0, 140.0), (260.0, 50.0)]
+    tool5 = win.canvas._active_tool
+    for px, py in pts_5:
+        tool5.on_mouse_press(
+            win.canvas, win.canvas.viewport.image_to_widget(px, py), Qt.MouseButton.LeftButton
+        )
 
     assert len(win.current_doc.annotations) == 2
+    assert len(win.current_doc.annotations[1].points) == 5
+    assert win.inspector_panel.coord_table.rowCount() == 5
     assert win.inspector_panel.targets_list.count() == 2
 
     # 4. Toggle show_names and save to disk

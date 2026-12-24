@@ -1,4 +1,4 @@
-"""Zero-copy atomic dataset export service generating training-ready labels and manifest.json."""
+"""Zero-copy atomic dataset export service supporting arbitrary K-point ordered labels."""
 
 from __future__ import annotations
 
@@ -12,9 +12,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from ..domain.models import ExportFormat, ExportResult, ImageDocument, ReviewStatus
+from ..domain.models import Annotation, ExportFormat, ExportResult, ImageDocument, ReviewStatus
 from ..domain.ports import Exporter
-from ..domain.presets import PresetRegistry, ShapeType
+from ..domain.presets import PresetRegistry
 from .workspace_service import WorkspaceService
 
 
@@ -23,7 +23,7 @@ class ExportOptions:
     """User-configurable export options."""
 
     output_parent: Path
-    corner_format: ExportFormat = ExportFormat.CUSTOM_10COL
+    corner_format: ExportFormat = ExportFormat.CUSTOM_POINTS
     reviewed_only: bool = True
     relative_image_root: bool = True
     export_name: str | None = None
@@ -61,16 +61,16 @@ class ExportService:
         if not docs:
             raise ValueError("No eligible annotated images found to export")
 
-        preset_docs: dict[str, list[tuple[ImageDocument, list]]] = defaultdict(list)
+        preset_docs: dict[str, list[tuple[ImageDocument, list[Annotation]]]] = defaultdict(list)
         for doc in docs:
             if doc.annotations:
-                by_preset: dict[str, list] = defaultdict(list)
+                by_preset: dict[str, list[Annotation]] = defaultdict(list)
                 for ann in doc.annotations:
                     by_preset[ann.preset_id].append(ann)
                 for pid, anns in by_preset.items():
                     preset_docs[pid].append((doc, anns))
             else:
-                empty_pid = doc.empty_preset_id or "armor_v2"
+                empty_pid = doc.empty_preset_id or "rm_armor"
                 preset_docs[empty_pid].append((doc, []))
 
         output_parent = options.output_parent.expanduser().resolve()
@@ -90,11 +90,7 @@ class ExportService:
         try:
             for preset_id, items in sorted(preset_docs.items()):
                 preset = self.presets.get(preset_id)
-                fmt = (
-                    options.corner_format
-                    if preset.shape_type == ShapeType.CORNERS
-                    else ExportFormat.YOLO_DETECT
-                )
+                fmt = options.corner_format
                 exporter = self.exporters[fmt.value]
 
                 single_preset = len(preset_docs) == 1
@@ -122,16 +118,10 @@ class ExportService:
                         }
                     )
 
-                if fmt in (ExportFormat.YOLO_POSE, ExportFormat.YOLO_DETECT):
-                    classes_lines = (
-                        [f"{c}_{k}" for c in preset.color_names for k in preset.class_names]
-                        if fmt == ExportFormat.YOLO_POSE
-                        else (
-                            list(preset.color_names)
-                            if preset.has_selectable_color
-                            else list(preset.class_names)
-                        )
-                    )
+                if fmt == ExportFormat.YOLO_POSE:
+                    classes_lines = [
+                        f"{c}_{k}" for c in preset.color_names for k in preset.class_names
+                    ]
                     (preset_stage / "classes.txt").write_text(
                         "\n".join(classes_lines) + "\n", encoding="utf-8"
                     )

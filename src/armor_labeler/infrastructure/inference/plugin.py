@@ -1,8 +1,9 @@
-"""Full-tier InferencePlugin orchestrating SessionCache, backends, and model adapters."""
+"""Full-tier InferencePlugin orchestrating SessionCache, backends, and dynamic model plugins."""
 
 from __future__ import annotations
 
 import importlib.util
+from collections.abc import Iterable
 from dataclasses import asdict
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from ...application.settings_service import InferenceSettings
 from ...domain.models import Annotation
 from ...domain.ports import InferenceBackend
 from ...domain.presets import PresetSpec
+from ..platform.paths import default_plugins_dirs
 from .adapters import ModelAdapterRegistry
 from .backends import OnnxRuntimeBackend, OpenVINOBackend
 from .session_cache import SessionCache
@@ -20,9 +22,12 @@ from .session_cache import SessionCache
 class InferencePlugin:
     """High-level Full-tier plugin injected into AutoLabelService at Composition Root."""
 
-    def __init__(self) -> None:
+    def __init__(self, plugin_dirs: Iterable[Path] | None = None) -> None:
         self.cache = SessionCache()
         self.adapters = ModelAdapterRegistry()
+        for pdir in default_plugins_dirs() if plugin_dirs is None else plugin_dirs:
+            self.adapters.load_directory(pdir)
+        self.adapters.load_entry_points()
 
     def _create_backend(self, model_path: Path, settings: InferenceSettings) -> InferenceBackend:
         suffix = model_path.suffix.lower()
@@ -91,31 +96,34 @@ class InferencePlugin:
         in_h, in_w = int(backend.input_shape[2]), int(backend.input_shape[3])
         cfg_dict = asdict(settings)
 
-        # If adapter is explicit, preprocess with that adapter; if auto, probe with letterbox first
+        # Explicit plugin selected -> preprocess and decode directly
         if settings.adapter != "auto":
             adapter = self.adapters.get(settings.adapter)
             blob, meta = adapter.preprocess(image_bgr, (in_h, in_w), cfg_dict)
+            meta["model_metadata"] = backend.metadata
             raw_out = backend.run(blob)
             anns = adapter.decode(raw_out, meta, cfg_dict, preset)
             return anns, backend.active_provider
 
-        # Auto-detect adapter by checking metadata first, else running a single pass
+        # Auto-detect plugin: check metadata hint first, else run a single probe pass
         out_fields = backend.metadata.get("output_fields", "")
-        if "xLT,yLT" in out_fields:
+        if "xLT,yLT" in out_fields and "armor_v2_11col" in self.adapters.available_ids():
             adapter = self.adapters.get("armor_v2_11col")
             blob, meta = adapter.preprocess(image_bgr, (in_h, in_w), cfg_dict)
+            meta["model_metadata"] = backend.metadata
             raw_out = backend.run(blob)
             return adapter.decode(raw_out, meta, cfg_dict, preset), backend.active_provider
 
-        probe_adapter = self.adapters.get("armor_v2_11col")
+        probe_adapter = self.adapters.all()[0]
         probe_blob, probe_meta = probe_adapter.preprocess(image_bgr, (in_h, in_w), cfg_dict)
+        probe_meta["model_metadata"] = backend.metadata
         raw_out = backend.run(probe_blob)
-        resolved = self.adapters.resolve("auto", raw_out)
+        resolved = self.adapters.resolve("auto", raw_out, backend.metadata)
         if resolved.adapter_id == probe_adapter.adapter_id:
             anns = resolved.decode(raw_out, probe_meta, cfg_dict, preset)
         else:
-            # Re-run with the detected legacy adapter's exact preprocessing (stretch/top_left)
             blob, meta = resolved.preprocess(image_bgr, (in_h, in_w), cfg_dict)
+            meta["model_metadata"] = backend.metadata
             raw_out = backend.run(blob)
             anns = resolved.decode(raw_out, meta, cfg_dict, preset)
         return anns, backend.active_provider

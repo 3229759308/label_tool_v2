@@ -1,4 +1,4 @@
-"""Format toolbar row for switching annotation presets, box drawing mode, and offline exposure."""
+"""Format toolbar row for switching ordered-point annotation presets and offline exposure."""
 
 from __future__ import annotations
 
@@ -21,8 +21,7 @@ from ...domain.exposure import (
     clamp_exposure_ev,
     exposure_gain,
 )
-from ...domain.models import BoxDrawMode
-from ...domain.presets import PresetRegistry, ShapeType
+from ...domain.presets import PresetRegistry
 
 _EXPOSURE_SLIDER_SCALE = 10  # 0.1 EV per slider tick
 _EXPOSURE_TOOLTIP = (
@@ -34,10 +33,9 @@ _EXPOSURE_TOOLTIP = (
 
 
 class PresetToolbar(QWidget):
-    """Controls active annotation preset, box drawing mode, and non-destructive offline exposure."""
+    """Controls active ordered-point preset and non-destructive offline exposure."""
 
     preset_changed = Signal(str)
-    box_mode_changed = Signal(str)
     exposure_changed = Signal(float)
     exposure_highlight_protect_changed = Signal(bool)
 
@@ -46,19 +44,11 @@ class PresetToolbar(QWidget):
         self.presets = presets
         self._updating_exposure = False
 
+        self.preset_label = QLabel(" 任务规范 ")
         self.preset_combo = QComboBox()
         self.preset_combo.setObjectName("annotation_preset")
         self._populate_presets()
         self.preset_combo.currentIndexChanged.connect(self._on_preset_changed)
-
-        self.box_mode_label = QLabel(" 方框操作 ")
-        self.box_mode_combo = QComboBox()
-        self.box_mode_combo.setObjectName("box_method")
-        self.box_mode_combo.addItem("点击两个对角点", BoxDrawMode.TWO_CLICKS.value)
-        self.box_mode_combo.addItem("按住左键拖拽", BoxDrawMode.DRAG.value)
-        self.box_mode_combo.currentIndexChanged.connect(
-            lambda: self.box_mode_changed.emit(str(self.box_mode_combo.currentData()))
-        )
 
         self.format_hint = QLabel()
 
@@ -115,10 +105,8 @@ class PresetToolbar(QWidget):
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(4, 2, 4, 2)
-        layout.addWidget(QLabel(" 标注预设 "))
+        layout.addWidget(self.preset_label)
         layout.addWidget(self.preset_combo)
-        layout.addWidget(self.box_mode_label)
-        layout.addWidget(self.box_mode_combo)
         layout.addWidget(self.format_hint)
         layout.addSpacing(10)
         layout.addWidget(sep)
@@ -138,13 +126,16 @@ class PresetToolbar(QWidget):
         cur = self.preset_combo.currentData()
         self.preset_combo.blockSignals(True)
         self.preset_combo.clear()
-        for spec in self.presets.all():
+        for spec in self.presets.visible():
             self.preset_combo.addItem(spec.name, spec.preset_id)
         if cur is not None:
             idx = self.preset_combo.findData(cur)
             if idx >= 0:
                 self.preset_combo.setCurrentIndex(idx)
         self.preset_combo.blockSignals(False)
+        multi = self.preset_combo.count() > 1
+        self.preset_label.setVisible(multi)
+        self.preset_combo.setVisible(multi)
 
     def refresh_presets(self, active_preset_id: str) -> None:
         self._populate_presets()
@@ -152,14 +143,18 @@ class PresetToolbar(QWidget):
 
     def set_preset(self, preset_id: str) -> None:
         idx = self.preset_combo.findData(preset_id)
+        if idx < 0 and preset_id in self.presets:
+            spec = self.presets.get(preset_id)
+            self.preset_combo.blockSignals(True)
+            self.preset_combo.addItem(spec.name, spec.preset_id)
+            idx = self.preset_combo.count() - 1
+            self.preset_combo.blockSignals(False)
         if idx >= 0:
             self.preset_combo.setCurrentIndex(idx)
+        multi = self.preset_combo.count() > 1
+        self.preset_label.setVisible(multi)
+        self.preset_combo.setVisible(multi)
         self._sync_format_controls()
-
-    def set_box_mode(self, mode: str) -> None:
-        idx = self.box_mode_combo.findData(mode)
-        if idx >= 0:
-            self.box_mode_combo.setCurrentIndex(idx)
 
     def set_exposure_ev(self, ev: float) -> None:
         clamped = round(clamp_exposure_ev(ev), 1)
@@ -220,15 +215,8 @@ class PresetToolbar(QWidget):
 
     def _sync_format_controls(self) -> None:
         pid = self.preset_combo.currentData()
-        if not pid:
+        if not pid or str(pid) not in self.presets:
             return
         preset = self.presets.get(str(pid))
-        is_bbox = preset.shape_type == ShapeType.BBOX
-        self.box_mode_label.setEnabled(is_bbox)
-        self.box_mode_combo.setEnabled(is_bbox)
-        if str(pid) == "bbox_single":
-            self.format_hint.setText("  N 新建 · 只画目标框")
-        elif is_bbox:
-            self.format_hint.setText("  N 新建 · 方框输出双色检测格式")
-        else:
-            self.format_hint.setText("  N 新建 · 依次点击四个角点")
+        shape_desc = "闭合多边形" if (preset.closed and preset.num_points >= 3) else "有序关键点"
+        self.format_hint.setText(f"  N 新建 · {preset.num_points} 点{shape_desc}")

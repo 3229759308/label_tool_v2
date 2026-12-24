@@ -78,10 +78,20 @@ class InferenceBackend(Protocol):
 
 
 class ModelAdapter(Protocol):
-    """Contract translating between raw BGR frames, model tensors, and domain Annotations."""
+    """Self-describing model plugin translating between BGR frames, tensors, and ordered points."""
 
     adapter_id: str
+    display_name: str
+    description: str
     default_preset_id: str
+    supports_custom_geometry: bool
+    provided_presets: tuple[PresetSpec, ...]
+
+    def can_decode(
+        self,
+        raw_output: np.ndarray,
+        metadata: dict[str, str],
+    ) -> bool: ...
 
     def preprocess(
         self,

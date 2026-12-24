@@ -1,4 +1,4 @@
-"""Exporter for 10-column original-pixel labels (native model_train_v2 training contract)."""
+"""Exporter for (2 + 2K)-column original-pixel ordered-point labels (10 cols for 4-corner armor)."""
 
 from __future__ import annotations
 
@@ -10,9 +10,9 @@ from ...domain.presets import PresetSpec
 
 
 class Custom10ColExporter:
-    """Write `color_id class_id xLT yLT xLB yLB xRB yRB xRT yRT` per line in original pixels."""
+    """Write `color_id class_id x0 y0 ... x{K-1} y{K-1}` per line in original image pixels."""
 
-    format_id: str = ExportFormat.CUSTOM_10COL.value
+    format_id: str = ExportFormat.CUSTOM_POINTS.value
 
     def write_label_file(
         self,

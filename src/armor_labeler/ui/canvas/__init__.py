@@ -3,9 +3,8 @@
 from .canvas_widget import CanvasWidget
 from .tools import (
     CanvasTool,
-    CreateBoxDragTool,
-    CreateBoxTwoClickTool,
     CreateCornersTool,
+    CreateOrderedPointsTool,
     SelectAndEditTool,
 )
 from .viewport import CanvasViewport
@@ -14,8 +13,7 @@ __all__ = [
     "CanvasTool",
     "CanvasViewport",
     "CanvasWidget",
-    "CreateBoxDragTool",
-    "CreateBoxTwoClickTool",
     "CreateCornersTool",
+    "CreateOrderedPointsTool",
     "SelectAndEditTool",
 ]

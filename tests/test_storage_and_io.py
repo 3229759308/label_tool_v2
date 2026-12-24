@@ -64,7 +64,7 @@ def test_atomic_backup_and_nested_legacy_v1_json_compatibility(tmp_path: Path):
     assert loaded.reviewed
     assert (loaded.width, loaded.height) == (640, 480)
     assert len(loaded.annotations) == 1
-    assert loaded.annotations[0].preset_id == "armor_corners"
+    assert loaded.annotations[0].preset_id == "rm_armor"
     assert loaded.annotations[0].class_id == 3
 
     # Saving updates file atomically and creates .json.bak backup of previous version

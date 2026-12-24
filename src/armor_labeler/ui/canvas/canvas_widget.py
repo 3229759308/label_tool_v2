@@ -20,16 +20,14 @@ from PySide6.QtWidgets import QWidget
 
 from ...application.commands import Command
 from ...domain.exposure import apply_offline_exposure, clamp_exposure_ev
-from ...domain.models import Annotation, AnnotationSource, BoxDrawMode
-from ...domain.presets import PresetRegistry, ShapeType
+from ...domain.models import Annotation, AnnotationSource
+from ...domain.presets import PresetRegistry
 from .renderer import CanvasRenderer
 from .tools import (
     CanvasTool,
-    CreateBoxDragTool,
-    CreateBoxTwoClickTool,
-    CreateCornersTool,
+    CreateOrderedPointsTool,
     SelectAndEditTool,
-    hit_test_polygon,
+    hit_test_shape,
 )
 from .viewport import CanvasViewport
 
@@ -59,18 +57,15 @@ class CanvasWidget(QWidget):
         self.selected_id: str | None = None
         self.selected_point_idx: int | None = None
 
-        self.active_preset_id: str = "armor_v2"
+        self.active_preset_id: str = "rm_armor"
         self.defaults_by_preset: dict[str, tuple[int, int]] = {}
-        self.box_draw_mode: BoxDrawMode = BoxDrawMode.TWO_CLICKS
         self.allow_out_of_bounds: bool = True
         self.show_names: bool = True
         self.show_loupe: bool = True
         self._loupe_base_zoom: float = 10.0
 
         self._select_tool = SelectAndEditTool()
-        self._corners_tool = CreateCornersTool()
-        self._box_click_tool = CreateBoxTwoClickTool()
-        self._box_drag_tool = CreateBoxDragTool()
+        self._points_tool = CreateOrderedPointsTool()
         self._active_tool: CanvasTool = self._select_tool
 
         self._panning = False
@@ -285,25 +280,16 @@ class CanvasWidget(QWidget):
         self.update()
 
     def start_creation(self) -> None:
-        """Activate creation tool matching active_preset_id and box_draw_mode."""
+        """Activate ordered-keypoint creation tool matching active_preset_id."""
         if self._pixmap is None:
             return
         self._active_tool.reset()
         preset = self.presets.get(self.active_preset_id)
-        if preset.shape_type == ShapeType.CORNERS:
-            self._active_tool = self._corners_tool
-            hint = (
-                f"依次点击 4 个角点（第一个：{preset.point_names[0]}）；"
-                "按住 Shift 精细 1:1 瞄准，Ctrl+滚轮调放大镜倍率，右键撤回，Esc 取消。"
-            )
-        elif self.box_draw_mode == BoxDrawMode.DRAG:
-            self._active_tool = self._box_drag_tool
-            hint = "按住左键拖动生成方框；按住 Shift 精细微调，Ctrl+滚轮调放大镜倍率，右键或 Esc 取消。"
-        else:
-            self._active_tool = self._box_click_tool
-            hint = (
-                "点击方框两个对角点；按住 Shift 精细微调，Ctrl+滚轮调放大镜倍率，右键或 Esc 取消。"
-            )
+        self._active_tool = self._points_tool
+        hint = (
+            f"依次点击 {preset.num_points} 个有序点（第一个：{preset.point_names[0]}）；"
+            "按住 Shift 精细 1:1 瞄准，Ctrl+滚轮调放大镜倍率，右键撤回，Esc 取消。"
+        )
         self._active_tool.reset()
         if self._precision_held:
             self._anchor_precision_aim()
@@ -382,8 +368,11 @@ class CanvasWidget(QWidget):
         return None
 
     def hit_test_shape(self, ix: float, iy: float) -> Annotation | None:
+        tol = 8.0 / max(self.viewport.zoom, 1e-3)
         for ann in self._ordered_annotations_for_hit_test():
-            if hit_test_polygon(ix, iy, ann):
+            preset = self.presets.get(ann.preset_id) if ann.preset_id in self.presets else None
+            closed = preset.closed if preset is not None else True
+            if hit_test_shape(ix, iy, ann, closed=closed, edge_tolerance=tol):
                 return ann
         return None
 
@@ -398,8 +387,6 @@ class CanvasWidget(QWidget):
         self._precision_held = False
         self._precision_img_pos = None
         self._panning = False
-        if isinstance(self._active_tool, CreateBoxDragTool):
-            self._active_tool.reset()
         self._sync_cursor_shape()
         super().focusOutEvent(event)
 
@@ -440,7 +427,6 @@ class CanvasWidget(QWidget):
             show_names=self.show_names,
             active_preset_id=self.active_preset_id,
             draft_points=self._active_tool.draft.points,
-            draft_preview_box=self._active_tool.draft.preview_box,
             cursor_image_pos=display_img_pos,
             exposure_ev=self._exposure_ev,
             exposure_highlight_protect=self._exposure_highlight_protect,

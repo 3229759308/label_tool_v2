@@ -52,8 +52,21 @@ def validate_xy(point: Any) -> tuple[float, float]:
     return validate_finite_float(point[0], "x"), validate_finite_float(point[1], "y")
 
 
+def validate_ordered_points(
+    points: Any,
+    expected_count: int | None = None,
+) -> tuple[tuple[float, float], ...]:
+    """Validate an ordered sequence of K >= 1 finite (x, y) points."""
+    if not isinstance(points, list | tuple | np.ndarray) or len(points) < 1:
+        raise ValueError("Annotation must contain at least 1 ordered (x, y) point")
+    if expected_count is not None and len(points) != expected_count:
+        raise ValueError(
+            f"Annotation must contain exactly {expected_count} ordered (x, y) points, "
+            f"got {len(points)}"
+        )
+    return tuple(validate_xy(p) for p in points)
+
+
 def validate_four_points(points: Any) -> tuple[tuple[float, float], ...]:
     """Validate an ordered sequence of 4 finite (x, y) points."""
-    if not isinstance(points, list | tuple | np.ndarray) or len(points) != 4:
-        raise ValueError("Annotation must contain exactly 4 ordered (x, y) points")
-    return tuple(validate_xy(p) for p in points)
+    return validate_ordered_points(points, expected_count=4)

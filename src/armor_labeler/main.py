@@ -68,10 +68,14 @@ def create_main_window(args: argparse.Namespace) -> MainWindow:
 
     autolabel_service: AutoLabelService | None = None
     clear_cache_fn = None
+    model_adapters = ()
     if capabilities.inference_available:
         from .infrastructure.inference.plugin import InferencePlugin
 
         plugin = InferencePlugin()
+        for spec in plugin.adapters.provided_presets():
+            presets.register(spec)
+        model_adapters = plugin.adapters.all()
         autolabel_service = AutoLabelService(
             predictor_fn=plugin.predict,
             image_reader_fn=read_image_bgr,
@@ -85,15 +89,14 @@ def create_main_window(args: argparse.Namespace) -> MainWindow:
         settings_service=settings_service,
         export_service=export_service,
         autolabel_service=autolabel_service,
+        model_adapters=model_adapters,
         clear_inference_cache_fn=clear_cache_fn,
     )
 
     if args.model is not None and window.inference_panel is not None:
         resolved = str(args.model.expanduser().resolve())
         window.settings.inference.model_path = resolved
-        # Auto-select Shenzhen preset when explicitly passed shenzhen-0526.onnx without custom config
         if Path(resolved).name.casefold() == "shenzhen-0526.onnx" and args.config is None:
-            window.toolbar_panel.set_preset("armor_shenzhen_0526")
             window.settings.inference.adapter = "shenzhen_0526"
         window.inference_panel.sync_from_settings(window.settings.inference)
 

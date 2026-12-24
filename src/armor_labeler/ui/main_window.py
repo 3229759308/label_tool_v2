@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 from uuid import uuid4
 
@@ -45,14 +46,14 @@ from ..application.workspace_service import WorkspaceService, default_labels_dir
 from ..capabilities import AppCapabilities
 from ..domain.exposure import EXPOSURE_EV_STEP, clamp_exposure_ev, exposure_gain
 from ..domain.geometry import (
-    auto_order_corners,
-    move_box_corner,
-    reverse_corners_order,
-    rotate_corners_start,
+    auto_order_points,
+    reverse_points_order,
+    rotate_points_start,
     translate_points,
 )
-from ..domain.models import AnnotationSource, BoxDrawMode, ImageDocument
-from ..domain.presets import PresetRegistry, PresetSpec, ShapeType
+from ..domain.models import AnnotationSource, ImageDocument
+from ..domain.ports import ModelAdapter
+from ..domain.presets import PresetRegistry, PresetSpec
 from ..infrastructure.platform.image_io import read_image_bgr, read_image_size
 from ..infrastructure.platform.paths import default_datasets_dir, default_workspace_dir
 from ..infrastructure.storage.json_repository import JsonAnnotationRepository
@@ -72,6 +73,7 @@ class MainWindow(QMainWindow):
         settings_service: SettingsService,
         export_service: ExportService,
         autolabel_service: AutoLabelService | None = None,
+        model_adapters: Sequence[ModelAdapter] = (),
         clear_inference_cache_fn=None,
     ):
         super().__init__()
@@ -80,12 +82,13 @@ class MainWindow(QMainWindow):
         self.settings_service = settings_service
         self.export_service = export_service
         self.autolabel_service = autolabel_service
+        self._model_adapters = tuple(model_adapters)
         self._clear_cache = clear_inference_cache_fn
 
         self.settings: AppSettings = self.settings_service.load()
         self._apply_custom_presets()
         if self.settings.active_preset_id not in self.presets:
-            self.settings.active_preset_id = self.presets.all()[0].preset_id
+            self.settings.active_preset_id = self.presets.visible()[0].preset_id
 
         self.workspace: WorkspaceService | None = None
         self.current_doc: ImageDocument | None = None
@@ -131,7 +134,7 @@ class MainWindow(QMainWindow):
         self._add_action(action_tb, "上一张 [A]", "A", lambda: self.file_panel.step_selection(-1))
         self._add_action(action_tb, "下一张 [D]", "D", lambda: self.file_panel.step_selection(1))
         self.new_action = self._add_action(
-            action_tb, "新建角点 [N]", "N", self._start_new_annotation
+            action_tb, "新建关键点 [N]", "N", self._start_new_annotation
         )
         self._add_action(action_tb, "适应画布 [F]", "F", self._fit_canvas)
         self._add_action(action_tb, "撤销", "Ctrl+Z", self.undo)
@@ -152,7 +155,6 @@ class MainWindow(QMainWindow):
         format_tb.setMovable(False)
         self.toolbar_panel = PresetToolbar(self.presets)
         self.toolbar_panel.preset_changed.connect(self._on_preset_changed)
-        self.toolbar_panel.box_mode_changed.connect(self._on_box_mode_changed)
         self.toolbar_panel.exposure_changed.connect(self._on_exposure_changed)
         self.toolbar_panel.exposure_highlight_protect_changed.connect(
             self._on_exposure_highlight_protect_changed
@@ -205,7 +207,9 @@ class MainWindow(QMainWindow):
 
         self.inference_panel: InferencePanel | None = None
         if self.capabilities.inference_available and self.autolabel_service is not None:
-            self.inference_panel = InferencePanel(self.settings.inference)
+            self.inference_panel = InferencePanel(
+                self.settings.inference, adapters=self._model_adapters
+            )
             self.inference_panel.settings_changed.connect(self._on_inference_settings_changed)
             self.inference_panel.infer_current_clicked.connect(self.run_single_inference)
             self.inference_panel.infer_batch_clicked.connect(self.run_batch_inference)
@@ -241,11 +245,9 @@ class MainWindow(QMainWindow):
     def _apply_initial_settings(self) -> None:
         pid = self.settings.active_preset_id
         self.toolbar_panel.set_preset(pid)
-        self.toolbar_panel.set_box_mode(self.settings.box_draw_mode)
         self.toolbar_panel.set_exposure_ev(self.settings.offline_exposure_ev)
         self.toolbar_panel.set_exposure_highlight_protect(self.settings.exposure_highlight_protect)
         self.canvas.active_preset_id = pid
-        self.canvas.box_draw_mode = BoxDrawMode(self.settings.box_draw_mode)
         self.canvas.allow_out_of_bounds = self.settings.allow_out_of_bounds
         self.canvas.set_show_names(self.settings.show_names)
         self.canvas.set_show_loupe(self.settings.show_loupe)
@@ -261,9 +263,7 @@ class MainWindow(QMainWindow):
 
     def _sync_preset_ui(self, preset_id: str) -> None:
         preset = self.presets.get(preset_id)
-        self.new_action.setText(
-            "新建方框 [N]" if preset.shape_type == ShapeType.BBOX else "新建角点 [N]"
-        )
+        self.new_action.setText(f"新建 {preset.num_points} 点 [N]")
         self.inspector_panel.set_active_preset(
             preset_id, self.canvas.get_preset_defaults(preset_id)
         )
@@ -474,12 +474,6 @@ class MainWindow(QMainWindow):
         self._settings_timer.start()
         self.statusBar().showMessage("已切换新建预设；已有目标保留原格式。按 N 开始标注。")
 
-    def _on_box_mode_changed(self, mode: str) -> None:
-        self.canvas.cancel_active_tool()
-        self.canvas.box_draw_mode = BoxDrawMode(mode)
-        self.settings.box_draw_mode = mode
-        self._settings_timer.start()
-
     def _on_exposure_changed(self, ev: float) -> None:
         clamped = round(clamp_exposure_ev(ev), 1)
         self.canvas.set_exposure_ev(clamped)
@@ -584,20 +578,12 @@ class MainWindow(QMainWindow):
 
     def _on_inspector_point_edited(self, idx: int, x: float, y: float) -> None:
         ann = self.canvas.get_annotation(self.canvas.selected_id)
-        if ann is None:
+        if ann is None or not (0 <= idx < len(ann.points)):
             return
         cx, cy = self.canvas.clamp_if_needed((x, y))
-        preset = self.presets.get(ann.preset_id)
-        if preset.shape_type == ShapeType.BBOX:
-            try:
-                pts = move_box_corner(ann.points, idx, (cx, cy))
-            except ValueError:
-                self._sync_ui_from_doc()
-                return
-        else:
-            pts_list = list(ann.points)
-            pts_list[idx] = (cx, cy)
-            pts = tuple(pts_list)
+        pts_list = list(ann.points)
+        pts_list[idx] = (cx, cy)
+        pts = tuple(pts_list)
         self._apply_command(
             ReplaceAnnotationCommand(
                 before=ann,
@@ -607,12 +593,12 @@ class MainWindow(QMainWindow):
 
     def _on_rotate_corners(self) -> None:
         ann = self.canvas.get_annotation(self.canvas.selected_id)
-        if ann is not None and self.presets.get(ann.preset_id).shape_type == ShapeType.CORNERS:
+        if ann is not None and len(ann.points) >= 2:
             self._apply_command(
                 ReplaceAnnotationCommand(
                     before=ann,
                     after=ann.with_updates(
-                        points=rotate_corners_start(ann.points, 1),
+                        points=rotate_points_start(ann.points, 1),
                         source=AnnotationSource.MANUAL,
                         confidence=None,
                     ),
@@ -621,12 +607,12 @@ class MainWindow(QMainWindow):
 
     def _on_reverse_corners(self) -> None:
         ann = self.canvas.get_annotation(self.canvas.selected_id)
-        if ann is not None and self.presets.get(ann.preset_id).shape_type == ShapeType.CORNERS:
+        if ann is not None and len(ann.points) >= 3:
             self._apply_command(
                 ReplaceAnnotationCommand(
                     before=ann,
                     after=ann.with_updates(
-                        points=reverse_corners_order(ann.points),
+                        points=reverse_points_order(ann.points),
                         source=AnnotationSource.MANUAL,
                         confidence=None,
                     ),
@@ -635,11 +621,11 @@ class MainWindow(QMainWindow):
 
     def _on_auto_order_corners(self) -> None:
         ann = self.canvas.get_annotation(self.canvas.selected_id)
-        if ann is None or self.presets.get(ann.preset_id).shape_type != ShapeType.CORNERS:
+        if ann is None or len(ann.points) < 3:
             return
-        ordered = auto_order_corners(ann.points)
+        ordered = auto_order_points(ann.points)
         if ordered == ann.points:
-            self.statusBar().showMessage("当前角点已是标准 LT→LB→RB→RT 顺序。")
+            self.statusBar().showMessage("当前点序已是标准顺序。")
             return
         self._apply_command(
             ReplaceAnnotationCommand(
@@ -651,7 +637,7 @@ class MainWindow(QMainWindow):
                 ),
             )
         )
-        self.statusBar().showMessage("已自动重排角点为标准 LT→LB→RB→RT 顺序。")
+        self.statusBar().showMessage("已自动重排为标准有序点顺序。")
 
     def _clamped_translate(self, ann, dx: float, dy: float):
         if not self.canvas.allow_out_of_bounds and self.current_doc is not None:
@@ -934,7 +920,7 @@ class MainWindow(QMainWindow):
 
     def _quick_select_class(self, class_id: int) -> bool:
         ann, preset = self._active_target_preset()
-        if preset.shape_type != ShapeType.CORNERS or not (0 <= class_id < preset.num_classes):
+        if not preset.has_selectable_class or not (0 <= class_id < preset.num_classes):
             return False
         self._on_inspector_class(class_id)
         if ann is None:

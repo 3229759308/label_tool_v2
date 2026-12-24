@@ -31,8 +31,8 @@ from armor_labeler.domain import (
     ExportFormat,
     ImageDocument,
     PresetRegistry,
+    PresetSpec,
     ReviewStatus,
-    box_points,
 )
 from armor_labeler.infrastructure.exporters import default_exporters
 from armor_labeler.infrastructure.platform.image_io import read_image_bgr, read_image_size
@@ -102,7 +102,7 @@ def test_export_service_zero_copy_manifest_and_corrupt_abort(tmp_path: Path):
         ws,
         ExportOptions(
             output_parent=root / "exports",
-            corner_format=ExportFormat.CUSTOM_10COL,
+            corner_format=ExportFormat.CUSTOM_POINTS,
             reviewed_only=True,
             relative_image_root=True,
             export_name="export_v2",
@@ -155,7 +155,9 @@ def test_batch_autolabel_protects_existing_labels_and_supports_cancel(tmp_path: 
 
     # Pre-save a.png manually -> batch must skip it
     doc_a = ws.load_document(Path("a.png"))
-    doc_a.annotations.append(Annotation("bbox_two_color", 0, 0, box_points((10, 10), (50, 50))))
+    doc_a.annotations.append(
+        Annotation("rm_armor", 0, 3, ((10.0, 10.0), (10.0, 50.0), (50.0, 50.0), (50.0, 10.0)))
+    )
     doc_a.reviewed = True
     ws.save_document(doc_a)
 
@@ -194,7 +196,7 @@ def test_batch_autolabel_protects_existing_labels_and_supports_cancel(tmp_path: 
     # Existing manual reviewed file untouched
     reloaded_a = ws.load_document(Path("a.png"))
     assert reloaded_a.reviewed
-    assert reloaded_a.annotations[0].preset_id == "bbox_two_color"
+    assert reloaded_a.annotations[0].preset_id == "rm_armor"
     # Newly auto-labeled image saved as PENDING (reviewed=False)
     reloaded_auto = ws.load_document(seen[0])
     assert not reloaded_auto.reviewed
@@ -373,3 +375,54 @@ def test_single_prediction_dedup_and_replace_model_preserves_manual_and_supports
     assert stack.undo(doc)
     assert doc.reviewed
     assert [a.id for a in doc.annotations] == [manual_a.id, old_model_b.id]
+
+
+def test_export_service_arbitrary_k_points(tmp_path: Path):
+    ws, presets, root = _create_workspace(tmp_path)
+
+    # Arbitrary K=5 point preset exports 12-col pixel TXT and 20-col YOLO-Pose TXT cleanly
+    five_pt = PresetSpec(
+        preset_id="rune_5pt",
+        name="5点大符",
+        color_names=("蓝", "红"),
+        class_names=("扇叶",),
+        point_names=("R", "LT", "LB", "RB", "RT"),
+    )
+    presets.register(five_pt)
+    doc_b = ws.load_document(Path("sub/b.png"))
+    doc_b.annotations = [
+        Annotation("rune_5pt", 1, 0, ((50, 50), (20, 20), (20, 80), (80, 80), (80, 20)))
+    ]
+    doc_b.reviewed = True
+    ws.save_document(doc_b)
+
+    exp_svc = ExportService(default_exporters(), presets)
+    res_5pt_px = exp_svc.export(
+        ws,
+        ExportOptions(
+            output_parent=root / "exports",
+            corner_format=ExportFormat.CUSTOM_POINTS,
+            reviewed_only=True,
+            export_name="export_5pt_pixels",
+        ),
+    )
+    px_line = (
+        (res_5pt_px.output_dir / "labels" / "sub" / "b.png.txt").read_text(encoding="utf-8").strip()
+    )
+    assert len(px_line.split()) == 2 + 2 * 5  # 12 columns for K=5 ordered points
+
+    res_5pt_pose = exp_svc.export(
+        ws,
+        ExportOptions(
+            output_parent=root / "exports",
+            corner_format=ExportFormat.YOLO_POSE,
+            reviewed_only=True,
+            export_name="export_5pt_pose",
+        ),
+    )
+    pose_line = (
+        (res_5pt_pose.output_dir / "labels" / "sub" / "b.png.txt")
+        .read_text(encoding="utf-8")
+        .strip()
+    )
+    assert len(pose_line.split()) == 5 + 3 * 5  # 20 columns for K=5 keypoints

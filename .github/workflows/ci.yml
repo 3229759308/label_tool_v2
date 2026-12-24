@@ -100,11 +100,15 @@ jobs:
       - name: Install Lite dependencies
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           python -m pip install -r docker/requirements-lite.lock.txt pytest==8.3.5 "setuptools>=68.0"
           python -m pip install --no-deps --no-build-isolation -e .
       - name: Verify Lite tier, run pytest & smoke test
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           python -c "from armor_labeler.capabilities import detect_capabilities; c = detect_capabilities(); print(c); assert c.tier == 'lite' and not c.inference_available"
           pytest -v -m "not full"
           armor-labeler --smoke-test

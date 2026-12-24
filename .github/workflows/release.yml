@@ -29,6 +29,7 @@ jobs:
           ruff check src tests
           ruff format --check src tests
           QT_QPA_PLATFORM=offscreen pytest -v
+          QT_QPA_PLATFORM=offscreen ARMOR_LABELER_FORCE_LITE=1 pytest -v -m "not full"
           QT_QPA_PLATFORM=offscreen armor-labeler --smoke-test
           QT_QPA_PLATFORM=offscreen ARMOR_LABELER_FORCE_LITE=1 armor-labeler --smoke-test
 
@@ -74,6 +75,8 @@ jobs:
         env:
           TIER: ${{ matrix.tier }}
         run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           python -m pip install -r docker/requirements-lite.lock.txt -r docker/requirements-dev.lock.txt "setuptools>=68.0"
           if ($env:TIER -eq "full") {
             python -m pip install ".[full-win-dml]"
@@ -85,6 +88,8 @@ jobs:
           TIER: ${{ matrix.tier }}
           QT_QPA_PLATFORM: offscreen
         run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           if ($env:TIER -eq "full") {
             pytest -v
           } else {
@@ -93,7 +98,10 @@ jobs:
           armor-labeler --smoke-test
       - name: Package Windows ${{ matrix.tier }}
         shell: pwsh
-        run: .\packaging\windows\build_windows.ps1 -Tier ${{ matrix.tier }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          .\packaging\windows\build_windows.ps1 -Tier ${{ matrix.tier }}
       - uses: actions/upload-artifact@v4
         with:
           name: windows-${{ matrix.tier }}
